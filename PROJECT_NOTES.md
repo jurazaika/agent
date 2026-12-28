@@ -560,3 +560,9 @@ chmod 644 agent.py
 - Залежності: `tariff` (`tariff_cost_fields`, `_valid_tariff_kwh`), `telegram.enqueue_telegram`, `constants.MONTHS_UK`, `utils`.
 - Тести: 113 OK.
 - Коміт: `refactor: extract digest module`.
+
+### Крок 11 — контекст і промпти: `reporting.py` (2026-12-28)
+- `foxagent/reporting.py` — `build_snapshot_context`, `format_prompt_data`, `make_daily_prompt`, `make_alert_prompt`, `should_generate_daily_report`.
+- Контекст збирає історію, відключення, тариф, місячний Grid і денний архів; залежності — `history`, `outages`, `tariff`, `monthly_grid`, `daily`.
+- Тести: 113 OK.
+- Коміт: `refactor: extract reporting context module`.
