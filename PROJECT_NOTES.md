@@ -1,6 +1,6 @@
 # Fox ESS monitoring agent — робочі нотатки
 
-Останнє оновлення: 2026-12-25 (після етапу 6 — двотарифний облік споживання з мережі: день/ніч, оцінка за лічильником інвертора).
+Останнє оновлення: 2026-12-28 (модуляризація `agent.py` у пакет `foxagent/` і декомпозиція `check_system()` на етапи).
 
 Цей файл — основне джерело контексту для подальшого розвитку агента.
 Після кожного етапу оновлювати розділи «Поточний стан», «Зроблено» та «Наступні кроки».
@@ -56,6 +56,7 @@
 - `tests/test_state_lock.py` — тести валідації/відновлення `state.json` і single-instance lock (unittest).
 - `tests/test_daily_archive.py` — тести архіву daily stats (JSONL), finalize, outage clipping та тижневих/місячних дайджестів (unittest).
 - `tests/test_dry_run.py` — тести dry-run режиму `check_system()` (unittest).
+- `tests/test_check_system.py` — тести етапів `check_system()` (телеметрія, cloud-конфіг, архів, оновлення стану, сповіщення, daily-звіт, orchestration) (unittest).
 - `tests/test_tariff.py` — тести двотарифного обліку (нічне вікно, розподіл приросту gridConsumption між зонами, false zero/скидання, вартість, зведення, архів/дайджести) (unittest).
 - `PROJECT_NOTES.md` — ці нотатки.
 - `.env`, `state.json`, `history.jsonl`, `agent.log` — локальні копії можуть відставати від VPS.
@@ -71,7 +72,7 @@
 - `daily_stats.jsonl` — архів завершених днів (JSONL, етап 5, частина 1).
 - `agent.log` — лог запусків (stdout/stderr systemd); ротація через `/etc/logrotate.d/foxess-agent`.
 - `agent.lock` — файл single-instance lock (PID останнього запуску).
-- `tests/test_monthly_grid.py`, `tests/test_alerts_outbox.py`, `tests/test_outage_summary.py`, `tests/test_modbus_decode.py`, `tests/test_state_lock.py`, `tests/test_daily_archive.py`, `tests/test_dry_run.py`, `tests/test_tariff.py` — тести на сервері (імпортують `foxagent.*` напряму).
+- `tests/test_monthly_grid.py`, `tests/test_alerts_outbox.py`, `tests/test_outage_summary.py`, `tests/test_modbus_decode.py`, `tests/test_state_lock.py`, `tests/test_daily_archive.py`, `tests/test_dry_run.py`, `tests/test_check_system.py`, `tests/test_tariff.py` — тести на сервері (імпортують `foxagent.*` напряму).
 - `PROJECT_NOTES.md` — копія цих нотаток.
 - `agent.py.bak-*`, `state.json.bak-*` — старі/поточні бекапи. Старий `.env_bak` видалено на етапі 4 (частина 1).
 
@@ -429,7 +430,7 @@ rm -f tests/test_tariff.py daily_stats.jsonl.bak
 - [ ] Dry-run режим (`--dry-run` без змін `state.json`, історії та Telegram); `--test-tg` вже безпечний (не змінює стан).
 - [ ] Cloud-конфіг все-або-нічого: часткові помилки API не мають оновлювати/стирати кеш налаштувань і генерувати diff-події.
 - [ВИКОНАНО] Modularization: `agent.py` розбито на пакет `foxagent/` (18 модулів), `agent.py` — тонка точка входу; тести переведено на прямі імпорти з `foxagent.*` (див. розділ 10).
-- [ ] Декомпозиція `check_system()` у `foxagent/app.py` на окремі етапи (телеметрія, cloud-конфіг, архів/daily, алерти, daily LLM, Telegram outbox) з тестами — окремим наступним кроком після модуляризації.
+- [ВИКОНАНО] Декомпозиція `check_system()` у `foxagent/app.py` на етапи (телеметрія, cloud-конфіг, архів, оновлення стану, тариф/дайджести, сповіщення, daily LLM, Telegram outbox) з тестами `tests/test_check_system.py` (див. розділ 10, крок 13).
 - [ ] Конфіг-валідація; прибрати хардкод лімітів/ємності/fallback SN у код (винести в `.env` з дефолтами).
 - [ ] Автотести розширювати на кожен етап.
 - [ ] Follow-up після аудиту регістрів: перевірити `pvPower` (`39118..39119`) вдень із PV, вирішити щодо `48000` у контексті LLM, перевірити `49203` (work mode) і sign `39237` під час активного заряду/розряду, подивитися добовий звіт 21:00.
@@ -495,7 +496,7 @@ rm -rf foxagent.old tests.old
 
 Код розбито на пакет `foxagent/`; `agent.py` лише викликає `foxagent.cli.main()`. Нижче — орієнтири з прив'язкою до модулів.
 
-- `foxagent/app.py: check_system()` — основний цикл одного запуску: telemetry → config → daily stats → monthly grid → outage → history → save_state → alerts/change outbox → save_state → daily LLM → flush_telegram_outbox → save_state. Поки що монолітний; наступний крок — декомпозиція на етапи.
+- `foxagent/app.py: check_system()` — оркестратор одного запуску: telemetry → config → daily stats → monthly grid → outage → history → save_state → alerts/change outbox → save_state → daily LLM → flush_telegram_outbox → save_state → OK-лог. Етапи винесено в `_collect_telemetry()`, `_poll_cloud_config()`, `_prepare_daily_archive()`, `_update_runtime_state()`, `_calculate_tariff_summary()`, `_maybe_enqueue_digests()`, `_notify_alerts_and_changes()`, `_maybe_send_daily_report()`, `_flush_telegram_outbox()`, `_print_ok_summary()`.
 - `foxagent/cli.py: main()`, `parse_args()` — CLI, lock, `--test-tg`, `--analyze`, `--force-cloud`, `--no-tg`, `--dry-run`, виклик `check_system()`, звільнення lock у `finally`.
 - `foxagent/monthly_grid.py: update_monthly_grid()` — місячний лічильник (етап 1, захищений pending reset).
 - `seed_monthly_grid_from_history()` — відновлення місячного обліку з `history.jsonl` (seed).
@@ -518,7 +519,8 @@ rm -rf foxagent.old tests.old
 
 Мета: розбити монолітний `agent.py` на пакет `foxagent/` без зміни поведінки.
 Кожен крок — окремий коміт із записом у цьому журналі; після кожного кроку
-`python -m unittest discover -s tests -p "test_*.py"` має давати 113 тестів OK.
+`python -m unittest discover -s tests -p "test_*.py"` має проходити повністю
+(кроки 1–12 — 113 тестів OK; після кроку 13 — 136 тестів OK).
 
 ### Крок 1 — фундамент: `config`, `constants`, `utils` (2026-12-28)
 - Створено пакет `foxagent/` (`foxagent/__init__.py`).
@@ -599,4 +601,11 @@ rm -rf foxagent.old tests.old
 - Тести переведено з `import agent` на прямі імпорти з `foxagent.*`; патчі таргетять модулі-власники (`foxagent.state`, `foxagent.modbus`, `foxagent.daily`, `foxagent.telegram`, `foxagent.app`, `foxagent.cli`, `foxagent.llm`); у `tests/test_alerts_outbox.py` додано `import time`.
 - Тести: 113 OK.
 - Коміт: `refactor: split app into package and make agent.py thin entrypoint`.
-- Далі окремим кроком: декомпозиція `check_system()` у `foxagent/app.py` на етапи з тестами (без зміни порядку викликів, `time.sleep` і повідомлень).
+
+### Крок 13 — декомпозиція `check_system()` у `foxagent/app.py` (2026-12-28)
+- Виділено етапи: `_collect_telemetry` (Modbus → FoxCloud fallback, алерти за метриками), `_poll_cloud_config` (Scheduler flag, Scheduler V3 audit, SoC, ForceCharge, cached-режим), `_prepare_daily_archive` (finalize/append/backfill), `_update_runtime_state` (daily stats, monthly grid, outage, diff алертів, історія, prune), `_calculate_tariff_summary`, `_maybe_enqueue_digests`, `_notify_alerts_and_changes` (CHANGE/ALERT/RECOVERY, LLM-аналіз алертів), `_maybe_send_daily_report`, `_flush_telegram_outbox`, `_print_ok_summary`.
+- `check_system()` тепер лише оркеструє ці функції в тому самому порядку; `time.sleep(0.5)` між cloud-запитами, тексти повідомлень, схеми `state.json`/`history.jsonl`/`daily_stats.jsonl` і поведінка `--dry-run`/`--analyze` не змінювалися.
+- Еквівалентність перевірено порівнянням зі старою версією з `HEAD` на 11 сценаріях (mocked): stdout, збережений стан, порядок викликів і винятки збігаються.
+- Додано `tests/test_check_system.py` — 23 тести етапів і оркестрації `check_system()`.
+- Тести: 136 OK.
+- Коміт: `refactor: decompose check_system into stage helpers`.

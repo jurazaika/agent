@@ -24,25 +24,9 @@ from . import (
 )
 
 
-def check_system(
-    force_analyze: bool = False,
-    allow_tg: bool = True,
-    force_cloud: bool = False,
-    dry_run: bool = False,
-) -> None:
-    if not config.FOX_API_KEY:
-        print(f"[ERROR] FOX_API_KEY не задано (перевірте {config.ENV_FILE})")
-        sys.exit(1)
-
-    now = datetime.datetime.now()
-    today_str = now.strftime("%Y-%m-%d")
-    ts_short = now.strftime("%H:%M")
-    run_ts = now.strftime("%Y-%m-%d %H:%M:%S")
-
-    state = state_mod.load_state()
-    llm_deadline_at = time.monotonic() + config.LLM_TOTAL_BUDGET_SEC
+def _collect_telemetry(state: dict, run_ts: str) -> tuple[dict, str, str, list[dict]]:
+    """Етап 1: телеметрія (Modbus -> FoxCloud fallback) і алерти за метриками."""
     alerts: list[dict] = []
-    change_events: list[str] = []
     metrics: dict = {}
     ts = ""
     telemetry_source = "cloud"
@@ -88,8 +72,6 @@ def check_system(
                         "critical",
                     )
                 )
-
-    ts_display = ts or run_ts
 
     if metrics:
         fault_count = str(metrics.get("currentFaultCount", "0"))
@@ -168,9 +150,19 @@ def check_system(
                             "warning",
                         )
                     )
+    return metrics, ts, telemetry_source, alerts
 
-    # Перевірка, чи настав час опитувати хмарні налаштування FoxCloud
-    now_epoch = time.time()
+
+def _poll_cloud_config(
+    now_epoch: float,
+    state: dict,
+    telemetry_source: str,
+    force_cloud: bool,
+) -> tuple[list[str], list[dict], str, str, str, str]:
+    """Етапи 2-5: опитування/кеш налаштувань FoxCloud, diff-події та audit Scheduler V3."""
+    change_events: list[str] = []
+    alerts: list[dict] = []
+
     last_cfg_ts = utils.to_float(state.get("last_cloud_config_ts"))
     interval_sec = max(60, config.CLOUD_CONFIG_INTERVAL_MIN * 60 - 15)
     should_poll_cloud = (
@@ -324,8 +316,16 @@ def check_system(
         fc_summary = f"FC={foxcloud.fmt_force_charge(cached_fc)}" if isinstance(cached_fc, dict) else "FC=—"
         age_m = int((now_epoch - (last_cfg_ts or now_epoch)) // 60)
         cfg_tag = f" [cfg=cached {age_m}m]"
+    return change_events, alerts, sch_v3_summary, soc_cfg_summary, fc_summary, cfg_tag
 
-    # Архів добової статистики: спочатку закриваємо попередній день перед скиданням daily_stats
+
+def _prepare_daily_archive(
+    now: datetime.datetime,
+    state: dict,
+    run_ts: str,
+    dry_run: bool,
+) -> dict | None:
+    """Архів добової статистики: закриваємо попередній день і дозаповнюємо тарифи."""
     daily_archive = None
     try:
         daily_archive = daily.load_daily_archive()
@@ -342,8 +342,24 @@ def check_system(
             )
     except Exception as exc:
         print(f"[ARCHIVE WARN {run_ts}] не вдалося підготувати архів: {exc.__class__.__name__}: {exc}")
+    return daily_archive
 
-    # Оновлюємо денну статистику, місячний лічильник Grid, відстеження відключень та історію
+
+def _update_runtime_state(
+    state: dict,
+    now: datetime.datetime,
+    now_epoch: float,
+    today_str: str,
+    ts_short: str,
+    ts_display: str,
+    metrics: dict,
+    telemetry_source: str,
+    alerts: list[dict],
+    change_events: list[str],
+    allow_tg: bool,
+    dry_run: bool,
+) -> tuple[dict, list[dict], list[dict], bool, list[dict]]:
+    """Оновлює денну статистику, місячний Grid, outage, diff алертів, історію та prune."""
     stats = daily.update_daily_stats(state, today_str, ts_short, metrics, alerts, change_events)
     monthly_grid.update_monthly_grid(state, now, metrics, telemetry_source)
     outage_changed = outages.evaluate_grid_outage(
@@ -369,28 +385,60 @@ def check_system(
     if state.get("last_history_prune_date") != today_str and not dry_run:
         history.prune_history(now)
         state["last_history_prune_date"] = today_str
+    return stats, alerts, new_alerts, alerts_changed, prev_alerts
 
-    # Двотарифна оцінка споживання з мережі (день/ніч) для звітів і контексту LLM
+
+def _calculate_tariff_summary(
+    now: datetime.datetime,
+    run_ts: str,
+    metrics: dict,
+    daily_archive: dict | None,
+) -> dict | None:
+    """Двотарифна оцінка споживання з мережі (день/ніч) для звітів і контексту LLM."""
     tariff_summary = None
     if config.TARIFF_ENABLED:
         try:
             tariff_summary = tariff.build_tariff_summary(now, archive=daily_archive, metrics=metrics)
         except Exception as exc:
             print(f"[TARIFF WARN {run_ts}] не вдалося розрахувати тариф: {exc.__class__.__name__}: {exc}")
+    return tariff_summary
 
-    # Тижневий/місячний дайджест на основі завершених днів архіву
+
+def _maybe_enqueue_digests(
+    state: dict,
+    daily_archive: dict | None,
+    now: datetime.datetime,
+    run_ts: str,
+    allow_tg: bool,
+) -> None:
+    """Тижневий/місячний дайджест на основі завершених днів архіву."""
     if daily_archive is not None:
         try:
             digests.maybe_enqueue_digests(state, daily_archive, now, allow_tg=allow_tg)
         except Exception as exc:
             print(f"[ARCHIVE WARN {run_ts}] не вдалося оновити архів/дайджест: {exc.__class__.__name__}: {exc}")
 
-    # Спочатку фіксуємо стан/історію/outbox на диск, щоб збій LLM чи Telegram
-    # не втратив оновлення стану (outage, alerts, monthly_grid, daily_stats).
-    if not dry_run:
-        state_mod.save_state(state)
 
-    # Одноразові сповіщення про зміни конфігурації — через outbox, без залежності від Telegram
+def _notify_alerts_and_changes(
+    state: dict,
+    alerts: list[dict],
+    new_alerts: list[dict],
+    alerts_changed: bool,
+    prev_alerts: list[dict],
+    change_events: list[str],
+    metrics: dict,
+    ts_display: str,
+    telemetry_source: str,
+    stats: dict,
+    now: datetime.datetime,
+    now_epoch: float,
+    llm_deadline_at: float,
+    daily_archive: dict | None,
+    tariff_summary: dict | None,
+    allow_tg: bool,
+    dry_run: bool,
+) -> None:
+    """Одноразові сповіщення про зміни конфігурації (outbox) та нові/відновлені алерти."""
     if change_events and not dry_run:
         msg = f"FoxESS {config.DEVICE_SN} ({ts_display}) — зміни налаштувань/розкладу:\n" + "\n".join(
             f"• {e}" for e in change_events
@@ -440,12 +488,27 @@ def check_system(
                 recovery_msg = f"FoxESS {config.DEVICE_SN} ({ts_display}): Усі показники повернулися в норму."
                 if not dry_run:
                     telegram.enqueue_telegram(state, recovery_msg, label="RECOVERY", now=now, allow_tg=allow_tg)
-    # Стан активних алертів фіксуємо завжди, навіть якщо Telegram недоступний
-    state["last_alerts"] = alerts
-    if not dry_run:
-        state_mod.save_state(state)
 
-    # Щоденне вечірнє LLM-зведення або ручний запуск --analyze
+
+def _maybe_send_daily_report(
+    state: dict,
+    now: datetime.datetime,
+    now_epoch: float,
+    today_str: str,
+    ts_display: str,
+    telemetry_source: str,
+    metrics: dict,
+    stats: dict,
+    alerts: list[dict],
+    change_events: list[str],
+    daily_archive: dict | None,
+    tariff_summary: dict | None,
+    llm_deadline_at: float,
+    force_analyze: bool,
+    allow_tg: bool,
+    dry_run: bool,
+) -> None:
+    """Щоденне вечірнє LLM-зведення або ручний запуск --analyze."""
     is_daily_due = reporting.should_generate_daily_report(
         now, state, has_api_key=bool(config.GEMINI_API_KEY), now_epoch=now_epoch
     )
@@ -504,7 +567,14 @@ def check_system(
             now_s = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             print(f"[LLM ERROR {now_s}] daily: {err}")
 
-    # Доставка черги Telegram; помилка не впливає на state/алерти/щоденний звіт
+
+def _flush_telegram_outbox(
+    state: dict,
+    now: datetime.datetime,
+    allow_tg: bool,
+    dry_run: bool,
+) -> None:
+    """Доставка черги Telegram; помилка не впливає на state/алерти/щоденний звіт."""
     if not dry_run:
         tg_stats = telegram.flush_telegram_outbox(state, now=now, allow_tg=allow_tg)
     else:
@@ -515,9 +585,19 @@ def check_system(
             f"dropped={tg_stats['dropped']} pending={tg_stats['pending']}"
         )
 
-    if not dry_run:
-        state_mod.save_state(state)
 
+def _print_ok_summary(
+    run_ts: str,
+    telemetry_source: str,
+    ts_display: str,
+    metrics: dict,
+    alerts: list[dict],
+    change_events: list[str],
+    sch_v3_summary: str,
+    soc_cfg_summary: str,
+    fc_summary: str,
+    cfg_tag: str,
+) -> None:
     if not alerts and not change_events and metrics:
         print(
             f"OK [{run_ts}|src={telemetry_source}|data={ts_display}] SoC={metrics.get('SoC')}% | "
@@ -529,3 +609,76 @@ def check_system(
             f"InvT={metrics.get('invTemperation')}C | "
             f"{sch_v3_summary} | {soc_cfg_summary} | {fc_summary}{cfg_tag}"
         )
+
+
+def check_system(
+    force_analyze: bool = False,
+    allow_tg: bool = True,
+    force_cloud: bool = False,
+    dry_run: bool = False,
+) -> None:
+    if not config.FOX_API_KEY:
+        print(f"[ERROR] FOX_API_KEY не задано (перевірте {config.ENV_FILE})")
+        sys.exit(1)
+
+    now = datetime.datetime.now()
+    today_str = now.strftime("%Y-%m-%d")
+    ts_short = now.strftime("%H:%M")
+    run_ts = now.strftime("%Y-%m-%d %H:%M:%S")
+
+    state = state_mod.load_state()
+    llm_deadline_at = time.monotonic() + config.LLM_TOTAL_BUDGET_SEC
+
+    metrics, ts, telemetry_source, alerts = _collect_telemetry(state, run_ts)
+    ts_display = ts or run_ts
+
+    # Перевірка, чи настав час опитувати хмарні налаштування FoxCloud
+    now_epoch = time.time()
+    (
+        change_events,
+        cloud_alerts,
+        sch_v3_summary,
+        soc_cfg_summary,
+        fc_summary,
+        cfg_tag,
+    ) = _poll_cloud_config(now_epoch, state, telemetry_source, force_cloud)
+    alerts.extend(cloud_alerts)
+
+    daily_archive = _prepare_daily_archive(now, state, run_ts, dry_run)
+
+    stats, alerts, new_alerts, alerts_changed, prev_alerts = _update_runtime_state(
+        state, now, now_epoch, today_str, ts_short, ts_display, metrics,
+        telemetry_source, alerts, change_events, allow_tg, dry_run,
+    )
+    tariff_summary = _calculate_tariff_summary(now, run_ts, metrics, daily_archive)
+    _maybe_enqueue_digests(state, daily_archive, now, run_ts, allow_tg)
+
+    # Спочатку фіксуємо стан/історію/outbox на диск, щоб збій LLM чи Telegram
+    # не втратив оновлення стану (outage, alerts, monthly_grid, daily_stats).
+    if not dry_run:
+        state_mod.save_state(state)
+
+    _notify_alerts_and_changes(
+        state, alerts, new_alerts, alerts_changed, prev_alerts, change_events,
+        metrics, ts_display, telemetry_source, stats, now, now_epoch,
+        llm_deadline_at, daily_archive, tariff_summary, allow_tg, dry_run,
+    )
+    # Стан активних алертів фіксуємо завжди, навіть якщо Telegram недоступний
+    state["last_alerts"] = alerts
+    if not dry_run:
+        state_mod.save_state(state)
+
+    _maybe_send_daily_report(
+        state, now, now_epoch, today_str, ts_display, telemetry_source,
+        metrics, stats, alerts, change_events, daily_archive, tariff_summary,
+        llm_deadline_at, force_analyze, allow_tg, dry_run,
+    )
+    _flush_telegram_outbox(state, now, allow_tg, dry_run)
+
+    if not dry_run:
+        state_mod.save_state(state)
+
+    _print_ok_summary(
+        run_ts, telemetry_source, ts_display, metrics, alerts, change_events,
+        sch_v3_summary, soc_cfg_summary, fc_summary, cfg_tag,
+    )
