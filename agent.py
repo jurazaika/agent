@@ -11,154 +11,34 @@ import sys
 import time
 from pathlib import Path
 import requests
+from foxagent import config
+from foxagent.constants import (
+    BATTERY_CAPACITY_KWH,
+    COUNTER_KEYS,
+    INVERTER_TODAY_KEYS,
+    LIMITS,
+    MONTHS_UK,
+)
+from foxagent.utils import (
+    atomic_write_text as _atomic_write_text,
+    fmt_hhmm,
+    fmt_hm,
+    format_duration_minutes,
+    is_enabled,
+    parse_hhmm_minutes,
+    to_float,
+    update_max,
+    update_min,
+)
 
-BASE_DIR = Path(__file__).resolve().parent
-ENV_FILE = BASE_DIR / ".env"
-STATE_FILE = BASE_DIR / "state.json"
-LOCK_FILE = BASE_DIR / "agent.lock"
-HISTORY_FILE = BASE_DIR / "history.jsonl"
-HISTORY_KEEP_DAYS = 14
-DAILY_ARCHIVE_FILE = BASE_DIR / "daily_stats.jsonl"
-DAILY_ARCHIVE_VERSION = 1
-BASE_URL = "https://www.foxesscloud.com"
-BATTERY_CAPACITY_KWH = 10.24
-
-
-def load_dotenv(path: Path) -> None:
-    if not path.exists():
-        return
-    for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, val = line.split("=", 1)
-        key = key.strip()
-        val = val.strip()
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
-            val = val[1:-1]
-        if key:
-            os.environ.setdefault(key, val)
-
-
-def env_bool(name: str, default: bool = False) -> bool:
-    val = os.environ.get(name)
-    if val is None or val.strip() == "":
-        return default
-    return val.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def env_int(name: str, default: int) -> int:
-    val = os.environ.get(name)
-    if val is None or val.strip() == "":
-        return default
-    try:
-        return int(val.strip())
-    except ValueError:
-        return default
-
-
-def env_float(name: str, default: float | None = None) -> float | None:
-    val = os.environ.get(name)
-    if val is None or val.strip() == "":
-        return default
-    try:
-        return float(val.strip().replace(",", "."))
-    except ValueError:
-        return default
-
-
-def parse_hhmm_minutes(raw, default_minutes: int = 0) -> int:
-    """Парсить 'HH:MM' у хвилини від 00:00; некоректне значення → default."""
-    if isinstance(raw, str):
-        m = re.fullmatch(r"\s*(\d{1,2}):(\d{2})\s*", raw)
-        if m:
-            hh, mm = int(m.group(1)), int(m.group(2))
-            if 0 <= hh <= 23 and 0 <= mm <= 59:
-                return hh * 60 + mm
-    return default_minutes
-
-
-def fmt_hhmm(minutes: int) -> str:
-    minutes = int(minutes) % (24 * 60)
-    return f"{minutes // 60:02d}:{minutes % 60:02d}"
-
-
-load_dotenv(ENV_FILE)
-
-FOX_API_KEY = os.environ.get("FOX_API_KEY", "").strip()
-DEVICE_SN = os.environ.get("FOX_DEVICE_SN", "<DEVICE_SN>").strip()
-
-MODBUS_ENABLED = env_bool("MODBUS_ENABLED", True)
-MODBUS_HOST = os.environ.get("MODBUS_HOST", "<MODBUS_HOST>").strip()
-MODBUS_PORT = env_int("MODBUS_PORT", 502)
-MODBUS_UNIT_ID = env_int("MODBUS_UNIT_ID", 247)
-
-CLOUD_CONFIG_INTERVAL_MIN = env_int("CLOUD_CONFIG_INTERVAL_MIN", 20)
-HISTORY_SAMPLE_INTERVAL_MIN = env_int("HISTORY_SAMPLE_INTERVAL_MIN", 5)
-
-TG_BOT_TOKEN = os.environ.get("TG_BOT_TOKEN", "").strip()
-TG_CHAT_ID = os.environ.get("TG_CHAT_ID", "").strip()
-
-def parse_model_chain(raw: str, fallback: str) -> list[str]:
-    chain: list[str] = []
-    for part in (raw or "").split(","):
-        m = part.strip().removeprefix("models/")
-        if m and m not in chain:
-            chain.append(m)
-    if not chain and fallback:
-        fb = fallback.strip().removeprefix("models/")
-        if fb:
-            chain.append(fb)
-    return chain
-
-
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
-GEMINI_ALERT_MODELS = parse_model_chain(os.environ.get("GEMINI_ALERT_MODEL", ""), GEMINI_MODEL)
-GEMINI_DAILY_MODELS = parse_model_chain(os.environ.get("GEMINI_DAILY_MODEL", ""), GEMINI_MODEL)
-if len(GEMINI_DAILY_MODELS) == 1:
-    for _m in GEMINI_ALERT_MODELS:
-        if _m not in GEMINI_DAILY_MODELS:
-            GEMINI_DAILY_MODELS.append(_m)
-GEMINI_ALERT_MODEL = GEMINI_ALERT_MODELS[0]
-GEMINI_DAILY_MODEL = GEMINI_DAILY_MODELS[0]
-
-DAILY_REPORT_HOUR = env_int("DAILY_REPORT_HOUR", 21)
-DAILY_RETRY_MIN = env_int("DAILY_RETRY_MIN", 5)
-LLM_ON_ALERT = env_bool("LLM_ON_ALERT", True)
 
 # Тижневий/місячний дайджест (детермінований, без LLM, з можливістю доганяти пропущений запуск).
 # Тиждень — останній завершений пн–нд, надсилається щопонеділка після WEEKLY_REPORT_HOUR.
 # Місяць — попередній календарний місяць, надсилається 1-го числа після MONTHLY_REPORT_HOUR.
-WEEKLY_DIGEST_ENABLED = env_bool("WEEKLY_DIGEST_ENABLED", True)
-WEEKLY_REPORT_HOUR = min(23, max(0, env_int("WEEKLY_REPORT_HOUR", 9)))
-MONTHLY_DIGEST_ENABLED = env_bool("MONTHLY_DIGEST_ENABLED", True)
-MONTHLY_REPORT_HOUR = min(23, max(0, env_int("MONTHLY_REPORT_HOUR", 9)))
 
-TG_OUTBOX_MAX_ITEMS = env_int("TG_OUTBOX_MAX_ITEMS", 50)
-TG_OUTBOX_MAX_AGE_HOURS = env_int("TG_OUTBOX_MAX_AGE_HOURS", 48)
-TG_SENT_HISTORY_MAX = env_int("TG_SENT_HISTORY_MAX", 100)
-ALERT_LLM_DEADLINE_SEC = 15
-DAILY_LLM_DEADLINE_SEC = 35
-LLM_TOTAL_BUDGET_SEC = 45
-GEMINI_DAILY_FAST_TIMEOUT_SEC = 15
-GEMINI_DAILY_SLOW_TIMEOUT_SEC = 30
-GEMINI_FAST_FALLBACK_RESERVE_SEC = 15
 
 # Двотарифний облік споживання з мережі (оцінка за лічильником gridConsumption інвертора).
 # Нічне вікно за замовчуванням 23:00–07:00 (Europe/Kyiv), тарифи задаються в .env.
-TARIFF_ENABLED = env_bool("TARIFF_ENABLED", True)
-TARIFF_NIGHT_START_MIN = parse_hhmm_minutes(os.environ.get("TARIFF_NIGHT_START", "23:00"), 23 * 60)
-TARIFF_NIGHT_END_MIN = parse_hhmm_minutes(os.environ.get("TARIFF_NIGHT_END", "07:00"), 7 * 60)
-TARIFF_DAY_RATE = env_float("TARIFF_DAY_RATE")
-TARIFF_NIGHT_RATE = env_float("TARIFF_NIGHT_RATE")
-if TARIFF_DAY_RATE is not None and TARIFF_DAY_RATE < 0:
-    TARIFF_DAY_RATE = None
-if TARIFF_NIGHT_RATE is not None and TARIFF_NIGHT_RATE < 0:
-    TARIFF_NIGHT_RATE = None
-TARIFF_CURRENCY = os.environ.get("TARIFF_CURRENCY", "грн").strip() or "грн"
-TARIFF_MAX_POWER_KW = env_float("TARIFF_MAX_POWER_KW", 20.0) or 20.0  # запобіжник проти стрибків лічильника
-TARIFF_RESET_CONFIRM_SAMPLES = 2
 
 
 def llm_call_deadline(llm_deadline_at: float, cap_sec: float, min_sec: float = 2.0) -> float | None:
@@ -174,39 +54,7 @@ def is_fast_gemini_model(model: str) -> bool:
     return "lite" in (model or "").lower()
 
 # Пороги перевірки
-LIMITS = {
-    "max_grid_import_kw": 5.0,    # запас до автомата 25А
-    "min_soc": 25.0,
-    "max_bat_temp": 45.0,
-    "max_inv_temp": 65.0,
-    "min_voltage": 200.0,
-    "max_voltage": 248.0,
-    "grid_off_v": 50.0,
-    "grid_on_v": 150.0,
-    "max_telemetry_age_min": 30,  # алерт, якщо хмара не отримувала свіжі дані >30 хв
-    # Перевірки активних груп Scheduler V3
-    "max_import_limit_w": 5000,   # ліміт імпорту з мережі (Вт)
-    "max_export_limit_w": 0,      # 0 = експорт заборонено (Вт)
-    "max_fd_pwr_w": 5000,         # макс. потужність примусового заряду/розряду (Вт)
-    "forbidden_work_modes": {"Feedin", "ForceDischarge", "ForceDischarge(BAT)"},
-    "forbidden_second_modes": {"Feedin"},
-}
 
-COUNTER_KEYS = (
-    "gridConsumption",
-    "loads",
-    "chargeEnergyToTal",
-    "dischargeEnergyToTal",
-    "energyThroughput",
-    "batCycleCount",
-)
-
-INVERTER_TODAY_KEYS = (
-    "gridConsumptionToday",
-    "loadsToday",
-    "chargeEnergyToday",
-    "dischargeEnergyToday",
-)
 
 FAULT_BIT_MAPS: tuple[dict[int, str], ...] = (
     # Word 0: 31034..31035 (мережа, інвертор, EPS, зв'язок)
@@ -371,10 +219,10 @@ def decode_p100_faults(alarm_words: list[int]) -> tuple[list[str], bool]:
 
 def fox_headers(path: str) -> dict:
     ts = str(int(time.time() * 1000))
-    raw = f"{path}\r\n{FOX_API_KEY}\r\n{ts}"
+    raw = f"{path}\r\n{config.FOX_API_KEY}\r\n{ts}"
     sig = hashlib.md5(raw.encode("utf-8")).hexdigest()
     return {
-        "token": FOX_API_KEY,
+        "token": config.FOX_API_KEY,
         "timestamp": ts,
         "signature": sig,
         "lang": "en",
@@ -384,7 +232,7 @@ def fox_headers(path: str) -> dict:
 
 def fox_get(path: str, params: dict) -> dict:
     r = requests.get(
-        BASE_URL + path,
+        config.BASE_URL + path,
         headers=fox_headers(path),
         params=params,
         timeout=15,
@@ -395,7 +243,7 @@ def fox_get(path: str, params: dict) -> dict:
 
 def fox_post(path: str, payload: dict) -> dict:
     r = requests.post(
-        BASE_URL + path,
+        config.BASE_URL + path,
         headers=fox_headers(path),
         json=payload,
         timeout=15,
@@ -602,17 +450,17 @@ def read_modbus_telemetry() -> tuple[dict, str]:
     for attempt in range(3):
         try:
             regs = {}
-            with socket.create_connection((MODBUS_HOST, MODBUS_PORT), timeout=4.0) as sock:
+            with socket.create_connection((config.MODBUS_HOST, config.MODBUS_PORT), timeout=4.0) as sock:
                 sock.settimeout(3.0)
                 tid = 0
                 for start, count in core_blocks:
                     tid += 1
-                    regs.update(_modbus_read_block(sock, tid, MODBUS_UNIT_ID, start, count, fc=3))
+                    regs.update(_modbus_read_block(sock, tid, config.MODBUS_UNIT_ID, start, count, fc=3))
                     time.sleep(0.05)
                 for start, count in optional_blocks:
                     tid += 1
                     try:
-                        regs.update(_modbus_read_block(sock, tid, MODBUS_UNIT_ID, start, count, fc=3))
+                        regs.update(_modbus_read_block(sock, tid, config.MODBUS_UNIT_ID, start, count, fc=3))
                     except (OSError, ValueError):
                         pass
                     time.sleep(0.03)
@@ -647,15 +495,15 @@ def send_telegram_once(
     if not allow_tg:
         print(f"[{label}]\n{text}")
         return True, None, False
-    if not TG_BOT_TOKEN or not TG_CHAT_ID:
+    if not config.TG_BOT_TOKEN or not config.TG_CHAT_ID:
         print(f"[TG ERROR {ts_log}] Telegram не налаштовано (TG_BOT_TOKEN/TG_CHAT_ID) [{label}]")
         return False, "Telegram не налаштовано", False
 
-    url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
+    url = f"https://api.telegram.org/bot{config.TG_BOT_TOKEN}/sendMessage"
     try:
         r = requests.post(
             url,
-            json={"chat_id": TG_CHAT_ID, "text": text},
+            json={"chat_id": config.TG_CHAT_ID, "text": text},
             timeout=timeout,
         )
     except requests.RequestException as exc:
@@ -683,9 +531,9 @@ def send_telegram_once(
 def send_telegram(text: str, label: str = "ALERT", allow_tg: bool = True) -> bool:
     """Синхронна доставка для --test-tg; робочі сповіщення йдуть через outbox."""
     text = _truncate_telegram_text(text)
-    if not allow_tg or not TG_BOT_TOKEN or not TG_CHAT_ID:
+    if not allow_tg or not config.TG_BOT_TOKEN or not config.TG_CHAT_ID:
         print(f"[{label}]\n{text}")
-        return not allow_tg or bool(TG_BOT_TOKEN and TG_CHAT_ID)
+        return not allow_tg or bool(config.TG_BOT_TOKEN and config.TG_CHAT_ID)
     for attempt in range(2):
         ok, err, permanent = send_telegram_once(text, label=label, allow_tg=True, timeout=15)
         if ok:
@@ -752,10 +600,10 @@ def enqueue_telegram(
         "last_error": None,
     }
     outbox.append(entry)
-    while len(outbox) > TG_OUTBOX_MAX_ITEMS:
+    while len(outbox) > config.TG_OUTBOX_MAX_ITEMS:
         dropped = outbox.pop(0)
         print(
-            f"[TG WARN] Черга Telegram переповнена ({TG_OUTBOX_MAX_ITEMS}), "
+            f"[TG WARN] Черга Telegram переповнена ({config.TG_OUTBOX_MAX_ITEMS}), "
             f"відкидаю {dropped.get('label')} {dropped.get('id')}"
         )
     return entry
@@ -794,7 +642,7 @@ def flush_telegram_outbox(
             dropped += 1
             continue
         created_ts = to_float(item.get("created_ts")) or now_epoch
-        if now_epoch - created_ts > TG_OUTBOX_MAX_AGE_HOURS * 3600:
+        if now_epoch - created_ts > config.TG_OUTBOX_MAX_AGE_HOURS * 3600:
             outbox.pop(idx)
             dropped += 1
             print(f"[TG WARN] Відкидаю прострочене повідомлення {item.get('label')} {item.get('id')}")
@@ -845,8 +693,8 @@ def flush_telegram_outbox(
         # Якщо Telegram недоступний — не блокуємо запуск рештою черги.
         break
 
-    if len(history) > TG_SENT_HISTORY_MAX:
-        del history[:-TG_SENT_HISTORY_MAX]
+    if len(history) > config.TG_SENT_HISTORY_MAX:
+        del history[:-config.TG_SENT_HISTORY_MAX]
     state["tg_outbox"] = outbox
     state["tg_sent_history"] = history
     return {"sent": sent, "failed": failed, "dropped": dropped, "pending": len(outbox)}
@@ -858,10 +706,10 @@ def call_gemini(
     max_output_tokens: int = 2048,
     timeout: int = 35,
 ) -> tuple[str | None, str | None]:
-    if not GEMINI_API_KEY:
+    if not config.GEMINI_API_KEY:
         return None, "GEMINI_API_KEY не задано"
 
-    target_model = (model or GEMINI_MODEL).strip()
+    target_model = (model or config.GEMINI_MODEL).strip()
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{target_model}:generateContent"
     payload = {
         "contents": [{"parts": [{"text": prompt}]}],
@@ -874,7 +722,7 @@ def call_gemini(
         r = requests.post(
             url,
             headers={
-                "x-goog-api-key": GEMINI_API_KEY,
+                "x-goog-api-key": config.GEMINI_API_KEY,
                 "Content-Type": "application/json",
             },
             json=payload,
@@ -921,7 +769,7 @@ def call_gemini_chain(
     slow_timeout: float | None = None,
     fast_reserve_sec: float = 0.0,
 ) -> tuple[str | None, str | None, str | None]:
-    if not GEMINI_API_KEY:
+    if not config.GEMINI_API_KEY:
         return None, None, "GEMINI_API_KEY не задано"
 
     errors: list[str] = []
@@ -995,7 +843,7 @@ def call_gemini_chain(
 
 
 def state_backup_path() -> Path:
-    return STATE_FILE.with_name(STATE_FILE.name + ".bak")
+    return config.STATE_FILE.with_name(config.STATE_FILE.name + ".bak")
 
 
 def _read_state_file(path: Path) -> tuple[dict | None, str | None]:
@@ -1012,15 +860,6 @@ def _read_state_file(path: Path) -> tuple[dict | None, str | None]:
     if not isinstance(data, dict):
         return None, f"очікувався JSON-об'єкт, отримано {type(data).__name__}"
     return data, None
-
-
-def _atomic_write_text(path: Path, text: str) -> None:
-    tmp = path.with_name(path.name + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(text)
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
 
 
 def _normalize_state(data: dict) -> dict:
@@ -1081,11 +920,11 @@ def _normalize_state(data: dict) -> dict:
 
 def load_state() -> dict:
     backup = state_backup_path()
-    data, err = _read_state_file(STATE_FILE)
+    data, err = _read_state_file(config.STATE_FILE)
     if data is None:
-        if STATE_FILE.exists():
+        if config.STATE_FILE.exists():
             print(
-                f"[STATE WARN] {STATE_FILE.name} пошкоджено ({err}) — "
+                f"[STATE WARN] {config.STATE_FILE.name} пошкоджено ({err}) — "
                 f"намагаюся відновити з {backup.name}"
             )
             backup_data, backup_err = _read_state_file(backup)
@@ -1093,7 +932,7 @@ def load_state() -> dict:
                 data = backup_data
                 try:
                     _atomic_write_text(
-                        STATE_FILE,
+                        config.STATE_FILE,
                         json.dumps(data, ensure_ascii=False, indent=2),
                     )
                     print(f"[STATE WARN] стан відновлено з {backup.name}")
@@ -1115,20 +954,20 @@ def save_state(state: dict) -> None:
     if not isinstance(state, dict):
         raise ValueError("state має бути dict")
     payload = json.dumps(state, ensure_ascii=False, indent=2)
-    previous, _prev_err = _read_state_file(STATE_FILE)
+    previous, _prev_err = _read_state_file(config.STATE_FILE)
     if previous is not None:
         try:
             _atomic_write_text(
                 state_backup_path(),
-                STATE_FILE.read_text(encoding="utf-8"),
+                config.STATE_FILE.read_text(encoding="utf-8"),
             )
         except OSError as exc:
             print(f"[STATE WARN] не вдалося оновити резервну копію стану: {exc}")
-    _atomic_write_text(STATE_FILE, payload)
+    _atomic_write_text(config.STATE_FILE, payload)
 
 
 def acquire_instance_lock(lock_path: Path | None = None):
-    path = lock_path or LOCK_FILE
+    path = lock_path or config.LOCK_FILE
     try:
         fh = open(path, "a+", encoding="utf-8")
     except OSError as exc:
@@ -1181,44 +1020,6 @@ def release_instance_lock(fh) -> None:
             fh.close()
         except OSError:
             pass
-
-
-def to_float(value) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def is_enabled(value, default: bool = True) -> bool:
-    if value is None:
-        return default
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return value != 0
-    return str(value).strip().lower() in {"1", "true", "yes", "on"}
-
-
-def fmt_hm(t: dict | None) -> str:
-    if not isinstance(t, dict):
-        return "??:??"
-    try:
-        return f"{int(t['hour']):02d}:{int(t['minute']):02d}"
-    except (KeyError, TypeError, ValueError):
-        return "??:??"
-
-
-def format_duration_minutes(total_minutes: int) -> str:
-    mins = max(1, int(total_minutes))
-    hours, rem = divmod(mins, 60)
-    if hours == 0:
-        return f"{rem} хв"
-    if rem == 0:
-        return f"{hours} год"
-    return f"{hours} год {rem} хв"
 
 
 def alert_key(msg: str) -> str:
@@ -1549,7 +1350,7 @@ def evaluate_grid_outage(
             soc_txt = f"{soc:.0f}%" if soc is not None else "—"
             started_iso = now.astimezone().isoformat(timespec="seconds")
             msg = (
-                f"FoxESS {DEVICE_SN} ({ts_display}) — ВІДКЛЮЧЕННЯ МЕРЕЖІ:\n"
+                f"FoxESS {config.DEVICE_SN} ({ts_display}) — ВІДКЛЮЧЕННЯ МЕРЕЖІ:\n"
                 f"• Заряд АКБ: SoC {soc_txt} (резерв minSoc {min_soc_cfg:.0f}%)\n"
                 f"• Навантаження EPS: {backup_kw:.2f} кВт\n"
                 f"• Орієнтовний запас автономності: {runtime_str}"
@@ -1607,7 +1408,7 @@ def evaluate_grid_outage(
 
         max_eps = to_float(outage.get("max_eps_kw")) or 0.0
         msg = (
-            f"FoxESS {DEVICE_SN} ({ts_display}) — МЕРЕЖУ ВІДНОВЛЕНО:\n"
+            f"FoxESS {config.DEVICE_SN} ({ts_display}) — МЕРЕЖУ ВІДНОВЛЕНО:\n"
             f"• Напруга мережі: {rvolt:.1f} V\n"
             f"• Тривалість відключення: {duration_str}\n"
             f"• Заряд АКБ: {soc_line}\n"
@@ -1629,36 +1430,6 @@ def evaluate_grid_outage(
     if len(events) > 25:
         stats["events"] = events[-25:]
     return state_changed
-
-
-def update_min(stats: dict, key: str, value: float | None) -> None:
-    if value is None:
-        return
-    cur = stats.get(key)
-    stats[key] = value if cur is None else min(cur, value)
-
-
-def update_max(stats: dict, key: str, value: float | None) -> None:
-    if value is None:
-        return
-    cur = stats.get(key)
-    stats[key] = value if cur is None else max(cur, value)
-
-
-MONTHS_UK = {
-    1: "січень",
-    2: "лютий",
-    3: "березень",
-    4: "квітень",
-    5: "травень",
-    6: "червень",
-    7: "липень",
-    8: "серпень",
-    9: "вересень",
-    10: "жовтень",
-    11: "листопад",
-    12: "грудень",
-}
 
 
 def is_last_day_of_month(dt: datetime.datetime) -> bool:
@@ -1701,8 +1472,8 @@ def seed_monthly_grid_from_history(
 ) -> dict:
     cur_month = now.strftime("%Y-%m")
     samples: list[tuple[datetime.datetime, float]] = []
-    if HISTORY_FILE.exists():
-        for line in HISTORY_FILE.read_text(encoding="utf-8").splitlines():
+    if config.HISTORY_FILE.exists():
+        for line in config.HISTORY_FILE.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
             try:
@@ -2221,18 +1992,18 @@ def load_daily_archive(path: Path | None = None) -> dict:
     Пошкоджені рядки пропускаються, дублікати дат — останній запис перемагає.
     Якщо були пошкодження/дублікати, файл атомарно переписується вже очищеним.
     """
-    target = Path(path) if path is not None else DAILY_ARCHIVE_FILE
+    target = Path(path) if path is not None else config.DAILY_ARCHIVE_FILE
     days: dict[str, dict] = {}
     bad_lines = 0
     duplicates = 0
     encoding_errors = False
     if not target.exists():
-        return {"version": DAILY_ARCHIVE_VERSION, "days": days}
+        return {"version": config.DAILY_ARCHIVE_VERSION, "days": days}
     try:
         raw_bytes = target.read_bytes()
     except OSError as exc:
         print(f"[ARCHIVE WARN] не вдалося прочитати {target.name}: {exc}")
-        return {"version": DAILY_ARCHIVE_VERSION, "days": days}
+        return {"version": config.DAILY_ARCHIVE_VERSION, "days": days}
     try:
         raw = raw_bytes.decode("utf-8")
     except UnicodeDecodeError:
@@ -2266,12 +2037,12 @@ def load_daily_archive(path: Path | None = None) -> dict:
             _atomic_write_text(target, _serialize_archive_days(days))
         except OSError as exc:
             print(f"[ARCHIVE WARN] не вдалося переписати {target.name}: {exc}")
-    return {"version": DAILY_ARCHIVE_VERSION, "days": days}
+    return {"version": config.DAILY_ARCHIVE_VERSION, "days": days}
 
 
 def append_daily_archive_record(record: dict, path: Path | None = None) -> bool:
     """Дописує один завершений день у JSONL-архів (append + fsync)."""
-    target = Path(path) if path is not None else DAILY_ARCHIVE_FILE
+    target = Path(path) if path is not None else config.DAILY_ARCHIVE_FILE
     normalized = _normalize_archive_day(record)
     if normalized is None:
         print("[ARCHIVE WARN] відмова дописувати некоректний запис дня")
@@ -2406,7 +2177,7 @@ def append_history_sample(
     }
     if metrics.get("gridLostFlag"):
         record["gl"] = True
-    with HISTORY_FILE.open("a", encoding="utf-8") as f:
+    with config.HISTORY_FILE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
@@ -2414,7 +2185,7 @@ def load_history_window(
     now: datetime.datetime,
     hours: int = 24,
 ) -> tuple[str, dict]:
-    if not HISTORY_FILE.exists():
+    if not config.HISTORY_FILE.exists():
         return "", {}
     now_local = now.astimezone().replace(tzinfo=None) if now.tzinfo is not None else now
     cutoff = now_local - datetime.timedelta(hours=hours)
@@ -2422,7 +2193,7 @@ def load_history_window(
     first_cnt: dict[str, float] = {}
     last_cnt: dict[str, float] = {}
 
-    for line in HISTORY_FILE.read_text(encoding="utf-8").splitlines():
+    for line in config.HISTORY_FILE.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         try:
@@ -2510,8 +2281,8 @@ def is_night_tariff_time(
     night_start_min: int | None = None,
     night_end_min: int | None = None,
 ) -> bool:
-    ns = TARIFF_NIGHT_START_MIN if night_start_min is None else night_start_min
-    ne = TARIFF_NIGHT_END_MIN if night_end_min is None else night_end_min
+    ns = config.TARIFF_NIGHT_START_MIN if night_start_min is None else night_start_min
+    ne = config.TARIFF_NIGHT_END_MIN if night_end_min is None else night_end_min
     sec = dt.hour * 3600 + dt.minute * 60 + dt.second + dt.microsecond / 1_000_000
     start_s = ns * 60
     end_s = ne * 60
@@ -2529,8 +2300,8 @@ def split_interval_tariff_seconds(
     night_end_min: int | None = None,
 ) -> tuple[float, float]:
     """Повертає (day_sec, night_sec) для інтервалу [start, end) у локальному часі."""
-    ns = TARIFF_NIGHT_START_MIN if night_start_min is None else night_start_min
-    ne = TARIFF_NIGHT_END_MIN if night_end_min is None else night_end_min
+    ns = config.TARIFF_NIGHT_START_MIN if night_start_min is None else night_start_min
+    ne = config.TARIFF_NIGHT_END_MIN if night_end_min is None else night_end_min
     if end <= start:
         return 0.0, 0.0
     total = (end - start).total_seconds()
@@ -2550,7 +2321,7 @@ def split_interval_tariff_seconds(
 
 def load_tariff_history_samples(path: Path | None = None) -> list[tuple[datetime.datetime, float]]:
     """Читає з history.jsonl пари (локальний час, gridConsumption кВт·год)."""
-    target = Path(path) if path is not None else HISTORY_FILE
+    target = Path(path) if path is not None else config.HISTORY_FILE
     samples: list[tuple[datetime.datetime, float]] = []
     if not target.exists():
         return samples
@@ -2589,8 +2360,8 @@ def compute_tariff_split_from_samples(
     обробляються як у monthly_grid: одиничний хибний нуль ігнорується, справжнє
     скидання підтверджується TARIFF_RESET_CONFIRM_SAMPLES записами нижче anchor.
     """
-    ns = TARIFF_NIGHT_START_MIN if night_start_min is None else night_start_min
-    ne = TARIFF_NIGHT_END_MIN if night_end_min is None else night_end_min
+    ns = config.TARIFF_NIGHT_START_MIN if night_start_min is None else night_start_min
+    ne = config.TARIFF_NIGHT_END_MIN if night_end_min is None else night_end_min
     start = _tariff_naive(start)
     end = _tariff_naive(end)
     out = {"day_kwh": 0.0, "night_kwh": 0.0, "total_kwh": 0.0, "intervals": 0, "skipped_jumps": 0}
@@ -2611,7 +2382,7 @@ def compute_tariff_split_from_samples(
     night_kwh = 0.0
     intervals = 0
     skipped_jumps = 0
-    max_kw = TARIFF_MAX_POWER_KW if TARIFF_MAX_POWER_KW and TARIFF_MAX_POWER_KW > 0 else 20.0
+    max_kw = config.TARIFF_MAX_POWER_KW if config.TARIFF_MAX_POWER_KW and config.TARIFF_MAX_POWER_KW > 0 else 20.0
 
     def add_interval(t1: datetime.datetime, g1: float, t2: datetime.datetime, g2: float) -> None:
         nonlocal day_kwh, night_kwh, intervals, skipped_jumps
@@ -2750,15 +2521,15 @@ def tariff_cost_fields(day_kwh, night_kwh) -> dict:
     night_val = to_float(night_kwh)
     if day_val is None or night_val is None:
         return {}
-    if TARIFF_DAY_RATE is None or TARIFF_NIGHT_RATE is None:
+    if config.TARIFF_DAY_RATE is None or config.TARIFF_NIGHT_RATE is None:
         return {}
-    day_cost = round(day_val * TARIFF_DAY_RATE, 2)
-    night_cost = round(night_val * TARIFF_NIGHT_RATE, 2)
+    day_cost = round(day_val * config.TARIFF_DAY_RATE, 2)
+    night_cost = round(night_val * config.TARIFF_NIGHT_RATE, 2)
     return {
         "day_cost": day_cost,
         "night_cost": night_cost,
         "total_cost": round(day_cost + night_cost, 2),
-        "currency": TARIFF_CURRENCY,
+        "currency": config.TARIFF_CURRENCY,
     }
 
 
@@ -2770,7 +2541,7 @@ def build_tariff_summary(
     samples: list[tuple[datetime.datetime, float]] | None = None,
 ) -> dict | None:
     """Денна/нічна оцінка споживання з мережі: сьогодні та з початку місяця."""
-    if not TARIFF_ENABLED:
+    if not config.TARIFF_ENABLED:
         return None
     now_naive = _tariff_naive(now)
     today = now_naive.date()
@@ -2845,13 +2616,13 @@ def build_tariff_summary(
         "enabled": True,
         "estimated": True,
         "source": "gridConsumption counter (history.jsonl + daily archive), оцінка",
-        "night_start": fmt_hhmm(TARIFF_NIGHT_START_MIN),
-        "night_end": fmt_hhmm(TARIFF_NIGHT_END_MIN),
-        "currency": TARIFF_CURRENCY,
+        "night_start": fmt_hhmm(config.TARIFF_NIGHT_START_MIN),
+        "night_end": fmt_hhmm(config.TARIFF_NIGHT_END_MIN),
+        "currency": config.TARIFF_CURRENCY,
         "rates": {
-            "day": TARIFF_DAY_RATE,
-            "night": TARIFF_NIGHT_RATE,
-            "configured": TARIFF_DAY_RATE is not None and TARIFF_NIGHT_RATE is not None,
+            "day": config.TARIFF_DAY_RATE,
+            "night": config.TARIFF_NIGHT_RATE,
+            "configured": config.TARIFF_DAY_RATE is not None and config.TARIFF_NIGHT_RATE is not None,
         },
         "today": today_block,
         "month": month_block,
@@ -2884,9 +2655,9 @@ def _short_dm(iso_date: str | None) -> str:
 def format_tariff_summary_block(summary: dict | None) -> str:
     if not isinstance(summary, dict) or not summary.get("enabled"):
         return ""
-    ns = summary.get("night_start") or fmt_hhmm(TARIFF_NIGHT_START_MIN)
-    ne = summary.get("night_end") or fmt_hhmm(TARIFF_NIGHT_END_MIN)
-    currency = summary.get("currency") or TARIFF_CURRENCY
+    ns = summary.get("night_start") or fmt_hhmm(config.TARIFF_NIGHT_START_MIN)
+    ne = summary.get("night_end") or fmt_hhmm(config.TARIFF_NIGHT_END_MIN)
+    currency = summary.get("currency") or config.TARIFF_CURRENCY
     rates = summary.get("rates") if isinstance(summary.get("rates"), dict) else {}
     lines = [
         "Споживання з мережі за тарифними зонами "
@@ -2948,8 +2719,8 @@ def compute_history_outages(
     now_aware = now if now.tzinfo is not None else now.astimezone()
     window_start = now_aware - datetime.timedelta(hours=hours)
     records: list[tuple[datetime.datetime, dict]] = []
-    if HISTORY_FILE.exists():
-        for line in HISTORY_FILE.read_text(encoding="utf-8").splitlines():
+    if config.HISTORY_FILE.exists():
+        for line in config.HISTORY_FILE.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
             try:
@@ -3305,22 +3076,22 @@ def monthly_digest_key(now: datetime.datetime) -> str:
 
 def _weekly_digest_due(now: datetime.datetime) -> bool:
     monday = now.date() - datetime.timedelta(days=now.weekday())
-    return now >= _combine_date_at_hour(monday, WEEKLY_REPORT_HOUR, now.tzinfo)
+    return now >= _combine_date_at_hour(monday, config.WEEKLY_REPORT_HOUR, now.tzinfo)
 
 
 def _monthly_digest_due(now: datetime.datetime) -> bool:
     first_current = now.date().replace(day=1)
-    return now >= _combine_date_at_hour(first_current, MONTHLY_REPORT_HOUR, now.tzinfo)
+    return now >= _combine_date_at_hour(first_current, config.MONTHLY_REPORT_HOUR, now.tzinfo)
 
 
 def should_send_weekly_digest(now: datetime.datetime, state: dict) -> bool:
-    if not WEEKLY_DIGEST_ENABLED or state.get("last_weekly_report_key") == weekly_digest_key(now):
+    if not config.WEEKLY_DIGEST_ENABLED or state.get("last_weekly_report_key") == weekly_digest_key(now):
         return False
     return _weekly_digest_due(now)
 
 
 def should_send_monthly_digest(now: datetime.datetime, state: dict) -> bool:
-    if not MONTHLY_DIGEST_ENABLED or state.get("last_monthly_report_key") == monthly_digest_key(now):
+    if not config.MONTHLY_DIGEST_ENABLED or state.get("last_monthly_report_key") == monthly_digest_key(now):
         return False
     return _monthly_digest_due(now)
 
@@ -3360,7 +3131,7 @@ def _format_digest_text(
         lines.append(line)
 
     tariff = agg.get("tariff")
-    if TARIFF_ENABLED and isinstance(tariff, dict) and tariff.get("day_kwh") is not None:
+    if config.TARIFF_ENABLED and isinstance(tariff, dict) and tariff.get("day_kwh") is not None:
         tariff_line = (
             f"• З мережі за зонами: день {tariff['day_kwh']:.1f}, "
             f"ніч {tariff['night_kwh']:.1f} кВт·год"
@@ -3484,12 +3255,12 @@ def maybe_enqueue_digests(
     return enqueued
 
 
-def prune_history(now: datetime.datetime, keep_days: int = HISTORY_KEEP_DAYS) -> None:
-    if not HISTORY_FILE.exists():
+def prune_history(now: datetime.datetime, keep_days: int = config.HISTORY_KEEP_DAYS) -> None:
+    if not config.HISTORY_FILE.exists():
         return
     cutoff = now - datetime.timedelta(days=keep_days)
     kept = []
-    for line in HISTORY_FILE.read_text(encoding="utf-8").splitlines():
+    for line in config.HISTORY_FILE.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         try:
@@ -3501,9 +3272,9 @@ def prune_history(now: datetime.datetime, keep_days: int = HISTORY_KEEP_DAYS) ->
             continue
         if dt >= cutoff:
             kept.append(line)
-    tmp = HISTORY_FILE.with_suffix(".jsonl.tmp")
+    tmp = config.HISTORY_FILE.with_suffix(".jsonl.tmp")
     tmp.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
-    tmp.replace(HISTORY_FILE)
+    tmp.replace(config.HISTORY_FILE)
 
 
 def build_snapshot_context(
@@ -3548,7 +3319,7 @@ def build_snapshot_context(
         hours=history_hours,
         outage_state=state.get("outage"),
     )
-    if tariff_summary is None and TARIFF_ENABLED:
+    if tariff_summary is None and config.TARIFF_ENABLED:
         tariff_summary = build_tariff_summary(now_dt, archive=archive, metrics=metrics)
 
     today_stats_ctx = {
@@ -3574,7 +3345,7 @@ def build_snapshot_context(
 
     return {
         "device": f"Fox ESS P100-6-H (6 kW / {BATTERY_CAPACITY_KWH} kWh)",
-        "device_sn": DEVICE_SN,
+        "device_sn": config.DEVICE_SN,
         "telemetry_source": telemetry_source,
         "timestamp": ts_display,
         "outage_state": state.get("outage") or {"active": False},
@@ -3702,8 +3473,8 @@ def should_generate_daily_report(
     now_epoch: float | None = None,
 ) -> bool:
     if has_api_key is None:
-        has_api_key = bool(GEMINI_API_KEY)
-    if not has_api_key or now.hour < DAILY_REPORT_HOUR:
+        has_api_key = bool(config.GEMINI_API_KEY)
+    if not has_api_key or now.hour < config.DAILY_REPORT_HOUR:
         return False
     today_str = now.strftime("%Y-%m-%d")
     if state.get("last_daily_report_date") == today_str:
@@ -3711,7 +3482,7 @@ def should_generate_daily_report(
     last_attempt = to_float(state.get("last_daily_attempt_ts"))
     if last_attempt is not None:
         epoch = now.timestamp() if now_epoch is None else now_epoch
-        if epoch - last_attempt < DAILY_RETRY_MIN * 60:
+        if epoch - last_attempt < config.DAILY_RETRY_MIN * 60:
             return False
     return True
 
@@ -3732,8 +3503,8 @@ def check_system(
     force_cloud: bool = False,
     dry_run: bool = False,
 ) -> None:
-    if not FOX_API_KEY:
-        print(f"[ERROR] FOX_API_KEY не задано (перевірте {ENV_FILE})")
+    if not config.FOX_API_KEY:
+        print(f"[ERROR] FOX_API_KEY не задано (перевірте {config.ENV_FILE})")
         sys.exit(1)
 
     now = datetime.datetime.now()
@@ -3742,7 +3513,7 @@ def check_system(
     run_ts = now.strftime("%Y-%m-%d %H:%M:%S")
 
     state = load_state()
-    llm_deadline_at = time.monotonic() + LLM_TOTAL_BUDGET_SEC
+    llm_deadline_at = time.monotonic() + config.LLM_TOTAL_BUDGET_SEC
     alerts: list[dict] = []
     change_events: list[str] = []
     metrics: dict = {}
@@ -3751,7 +3522,7 @@ def check_system(
     modbus_err: str | None = None
 
     # 1. Телеметрія реального часу: спочатку локально через Modbus TCP, fallback на FoxCloud
-    if MODBUS_ENABLED:
+    if config.MODBUS_ENABLED:
         try:
             metrics, ts = read_modbus_telemetry()
             telemetry_source = "modbus"
@@ -3761,7 +3532,7 @@ def check_system(
 
     if not metrics:
         try:
-            rt = fox_post("/op/v0/device/real/query", {"sn": DEVICE_SN})
+            rt = fox_post("/op/v0/device/real/query", {"sn": config.DEVICE_SN})
             if rt.get("errno") != 0:
                 alerts.append(
                     make_alert(
@@ -3874,7 +3645,7 @@ def check_system(
     # Перевірка, чи настав час опитувати хмарні налаштування FoxCloud
     now_epoch = time.time()
     last_cfg_ts = to_float(state.get("last_cloud_config_ts"))
-    interval_sec = max(60, CLOUD_CONFIG_INTERVAL_MIN * 60 - 15)
+    interval_sec = max(60, config.CLOUD_CONFIG_INTERVAL_MIN * 60 - 15)
     should_poll_cloud = (
         force_cloud
         or telemetry_source != "modbus"
@@ -3888,7 +3659,7 @@ def check_system(
         # 2. Прапорець Scheduler
         time.sleep(0.5)
         try:
-            sch_flag = fox_post("/op/v0/device/scheduler/get/flag", {"deviceSN": DEVICE_SN})
+            sch_flag = fox_post("/op/v0/device/scheduler/get/flag", {"deviceSN": config.DEVICE_SN})
             if sch_flag.get("errno") != 0:
                 cloud_cfg_ok = False
                 alerts.append(
@@ -3918,7 +3689,7 @@ def check_system(
         time.sleep(0.5)
         sch_v3_summary = "SchV3=ERR"
         try:
-            sch_v3_resp = fox_post("/op/v3/device/scheduler/get", {"deviceSN": DEVICE_SN})
+            sch_v3_resp = fox_post("/op/v3/device/scheduler/get", {"deviceSN": config.DEVICE_SN})
             if sch_v3_resp.get("errno") != 0:
                 cloud_cfg_ok = False
                 alerts.append(
@@ -3948,7 +3719,7 @@ def check_system(
         time.sleep(0.5)
         soc_cfg_summary = "SoCCfg=ERR"
         try:
-            soc_resp = fox_get("/op/v0/device/battery/soc/get", {"sn": DEVICE_SN})
+            soc_resp = fox_get("/op/v0/device/battery/soc/get", {"sn": config.DEVICE_SN})
             if soc_resp.get("errno") != 0 or not isinstance(soc_resp.get("result"), dict):
                 cloud_cfg_ok = False
                 alerts.append(
@@ -3980,7 +3751,7 @@ def check_system(
         time.sleep(0.5)
         fc_summary = "FC=ERR"
         try:
-            fc_resp = fox_get("/op/v0/device/battery/forceChargeTime/get", {"sn": DEVICE_SN})
+            fc_resp = fox_get("/op/v0/device/battery/forceChargeTime/get", {"sn": config.DEVICE_SN})
             if fc_resp.get("errno") != 0 or not isinstance(fc_resp.get("result"), dict):
                 cloud_cfg_ok = False
                 alerts.append(
@@ -4037,9 +3808,9 @@ def check_system(
                 raise OSError("не вдалося дописати запис дня в архів")
         # Доповнюємо старі завершені дні тарифним розподілом із history.jsonl (один раз).
         if not dry_run and backfill_archive_tariffs(daily_archive, now):
-            _backup_archive_file(DAILY_ARCHIVE_FILE)
+            _backup_archive_file(config.DAILY_ARCHIVE_FILE)
             _atomic_write_text(
-                DAILY_ARCHIVE_FILE,
+                config.DAILY_ARCHIVE_FILE,
                 _serialize_archive_days(daily_archive.get("days") or {}),
             )
     except Exception as exc:
@@ -4053,7 +3824,7 @@ def check_system(
     )
 
     last_hist_ts = to_float(state.get("last_history_sample_ts"))
-    hist_interval_sec = max(60, HISTORY_SAMPLE_INTERVAL_MIN * 60 - 15)
+    hist_interval_sec = max(60, config.HISTORY_SAMPLE_INTERVAL_MIN * 60 - 15)
     prev_alerts = unique_alerts(state.get("last_alerts") or [])
     alerts, new_alerts, alerts_changed = diff_alerts(prev_alerts, alerts)
     should_write_history = (
@@ -4074,7 +3845,7 @@ def check_system(
 
     # Двотарифна оцінка споживання з мережі (день/ніч) для звітів і контексту LLM
     tariff_summary = None
-    if TARIFF_ENABLED:
+    if config.TARIFF_ENABLED:
         try:
             tariff_summary = build_tariff_summary(now, archive=daily_archive, metrics=metrics)
         except Exception as exc:
@@ -4094,7 +3865,7 @@ def check_system(
 
     # Одноразові сповіщення про зміни конфігурації — через outbox, без залежності від Telegram
     if change_events and not dry_run:
-        msg = f"FoxESS {DEVICE_SN} ({ts_display}) — зміни налаштувань/розкладу:\n" + "\n".join(
+        msg = f"FoxESS {config.DEVICE_SN} ({ts_display}) — зміни налаштувань/розкладу:\n" + "\n".join(
             f"• {e}" for e in change_events
         )
         enqueue_telegram(state, msg, label="CHANGE", now=now, allow_tg=allow_tg)
@@ -4102,12 +3873,12 @@ def check_system(
     # Дедуплікація постійних алертів: стабільний ID + severity
     if alerts_changed:
         if alerts and new_alerts:
-            msg = f"FoxESS {DEVICE_SN} ({ts_display}) — АЛЕРТИ:\n" + "\n".join(
+            msg = f"FoxESS {config.DEVICE_SN} ({ts_display}) — АЛЕРТИ:\n" + "\n".join(
                 f"• {format_alert_line(a)}" for a in new_alerts
             )
             alert_deadline = (
-                llm_call_deadline(llm_deadline_at, ALERT_LLM_DEADLINE_SEC)
-                if LLM_ON_ALERT and GEMINI_API_KEY
+                llm_call_deadline(llm_deadline_at, config.ALERT_LLM_DEADLINE_SEC)
+                if config.LLM_ON_ALERT and config.GEMINI_API_KEY
                 else None
             )
             if alert_deadline is not None:
@@ -4117,7 +3888,7 @@ def check_system(
                 )
                 analysis, _, err = call_gemini_chain(
                     make_alert_prompt(ctx),
-                    models=GEMINI_ALERT_MODELS,
+                    models=config.GEMINI_ALERT_MODELS,
                     max_output_tokens=2048,
                     timeout=10,
                     deadline_sec=alert_deadline,
@@ -4129,17 +3900,17 @@ def check_system(
                 elif err:
                     now_s = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     print(f"[LLM ERROR {now_s}] alert: {err}")
-            elif LLM_ON_ALERT and GEMINI_API_KEY:
+            elif config.LLM_ON_ALERT and config.GEMINI_API_KEY:
                 now_s = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 print(
                     f"[LLM WARN {now_s}] alert: пропущено LLM — вичерпано бюджет часу запуску "
-                    f"({LLM_TOTAL_BUDGET_SEC} с)"
+                    f"({config.LLM_TOTAL_BUDGET_SEC} с)"
                 )
             if not dry_run:
                 enqueue_telegram(state, msg, label="ALERT", now=now, allow_tg=allow_tg)
         elif prev_alerts and not alerts:
             if not is_grid_absent(metrics, state):
-                recovery_msg = f"FoxESS {DEVICE_SN} ({ts_display}): Усі показники повернулися в норму."
+                recovery_msg = f"FoxESS {config.DEVICE_SN} ({ts_display}): Усі показники повернулися в норму."
                 if not dry_run:
                     enqueue_telegram(state, recovery_msg, label="RECOVERY", now=now, allow_tg=allow_tg)
     # Стан активних алертів фіксуємо завжди, навіть якщо Telegram недоступний
@@ -4149,7 +3920,7 @@ def check_system(
 
     # Щоденне вечірнє LLM-зведення або ручний запуск --analyze
     is_daily_due = should_generate_daily_report(
-        now, state, has_api_key=bool(GEMINI_API_KEY), now_epoch=now_epoch
+        now, state, has_api_key=bool(config.GEMINI_API_KEY), now_epoch=now_epoch
     )
     if force_analyze or is_daily_due:
         if is_daily_due and allow_tg:
@@ -4159,21 +3930,21 @@ def check_system(
             now=now, history_hours=24, archive=daily_archive, tariff_summary=tariff_summary,
         )
         prompt = make_daily_prompt(ctx)
-        daily_deadline = llm_call_deadline(llm_deadline_at, DAILY_LLM_DEADLINE_SEC)
+        daily_deadline = llm_call_deadline(llm_deadline_at, config.DAILY_LLM_DEADLINE_SEC)
         report, used_model, err = None, None, None
         if daily_deadline is None:
             err = (
                 f"Пропущено LLM (daily): вичерпано бюджет часу запуску "
-                f"({LLM_TOTAL_BUDGET_SEC} с)"
+                f"({config.LLM_TOTAL_BUDGET_SEC} с)"
             )
         else:
             report, used_model, err = call_gemini_chain(
                 prompt,
-                models=GEMINI_DAILY_MODELS,
+                models=config.GEMINI_DAILY_MODELS,
                 max_output_tokens=8192,
-                timeout=GEMINI_DAILY_FAST_TIMEOUT_SEC,
-                slow_timeout=GEMINI_DAILY_SLOW_TIMEOUT_SEC,
-                fast_reserve_sec=GEMINI_FAST_FALLBACK_RESERVE_SEC,
+                timeout=config.GEMINI_DAILY_FAST_TIMEOUT_SEC,
+                slow_timeout=config.GEMINI_DAILY_SLOW_TIMEOUT_SEC,
+                fast_reserve_sec=config.GEMINI_FAST_FALLBACK_RESERVE_SEC,
                 deadline_sec=daily_deadline,
                 task_label="daily",
                 retry_503_first=False,
@@ -4237,7 +4008,7 @@ def main() -> None:
     args = parse_args()
     if args.test_tg:
         ok = send_telegram(
-            f"Тест FoxEssAgent ({DEVICE_SN}): Telegram-сповіщення працюють.",
+            f"Тест FoxEssAgent ({config.DEVICE_SN}): Telegram-сповіщення працюють.",
             label="TEST",
             allow_tg=not args.no_tg,
         )
@@ -4245,7 +4016,7 @@ def main() -> None:
     lock_fh = acquire_instance_lock()
     if lock_fh is None:
         ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        print(f"[SKIP {ts}] інший екземпляр агента вже працює ({LOCK_FILE.name}) — запуск пропущено")
+        print(f"[SKIP {ts}] інший екземпляр агента вже працює ({config.LOCK_FILE.name}) — запуск пропущено")
         return
     try:
         check_system(

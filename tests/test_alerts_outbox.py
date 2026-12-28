@@ -11,6 +11,7 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import agent  # noqa: E402
+from foxagent import config  # noqa: E402
 
 TZ = datetime.timezone(datetime.timedelta(hours=2))
 NOW = datetime.datetime(2026, 12, 23, 18, 0, tzinfo=TZ)
@@ -134,7 +135,7 @@ class AlertHelpersTests(unittest.TestCase):
                 json.dumps({"last_alerts": ["Старий алерт: деталі"]}),
                 encoding="utf-8",
             )
-            with mock.patch.object(agent, "STATE_FILE", state_file):
+            with mock.patch.object(config, "STATE_FILE", state_file):
                 state = agent.load_state()
         self.assertEqual(state["last_alerts"][0]["id"], "legacy.Старий алерт")
         self.assertEqual(state["tg_outbox"], [])
@@ -167,7 +168,7 @@ class TelegramOutboxTests(unittest.TestCase):
 
     def test_enqueue_trims_oldest_when_queue_full(self):
         state = {}
-        with mock.patch.object(agent, "TG_OUTBOX_MAX_ITEMS", 2):
+        with mock.patch.object(config, "TG_OUTBOX_MAX_ITEMS", 2):
             agent.enqueue_telegram(state, "one", label="A", now=NOW)
             agent.enqueue_telegram(state, "two", label="A", now=NOW)
             agent.enqueue_telegram(state, "three", label="A", now=NOW)
@@ -240,7 +241,7 @@ class TelegramOutboxTests(unittest.TestCase):
     def test_flush_drops_expired_messages(self):
         state = {}
         agent.enqueue_telegram(state, "old", label="A", now=NOW)
-        with mock.patch.object(agent, "TG_OUTBOX_MAX_AGE_HOURS", 1):
+        with mock.patch.object(config, "TG_OUTBOX_MAX_AGE_HOURS", 1):
             with mock.patch.object(agent, "send_telegram_once") as send:
                 result = agent.flush_telegram_outbox(
                     state, now=NOW + datetime.timedelta(hours=2)
@@ -376,12 +377,12 @@ class LlmDeadlineTests(unittest.TestCase):
                 now,
                 state,
                 has_api_key=True,
-                now_epoch=EPOCH + agent.DAILY_RETRY_MIN * 60 + 1,
+                now_epoch=EPOCH + config.DAILY_RETRY_MIN * 60 + 1,
             )
         )
 
     def test_call_gemini_chain_obeys_total_deadline(self):
-        with mock.patch.object(agent, "GEMINI_API_KEY", "test-key"):
+        with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
             with mock.patch.object(agent, "call_gemini", return_value=(None, "ReadTimeout")) as call:
                 with mock.patch.object(agent.time, "monotonic", side_effect=[0.0, 0.0, 100.0]):
                     text, model, err = agent.call_gemini_chain(
@@ -404,7 +405,7 @@ class LlmDeadlineTests(unittest.TestCase):
             clock[0] += timeout
             return None, "ReadTimeout"
 
-        with mock.patch.object(agent, "GEMINI_API_KEY", "test-key"):
+        with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
             with mock.patch.object(agent, "call_gemini", side_effect=fake_call):
                 with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
                     text, model, err = agent.call_gemini_chain(
@@ -433,7 +434,7 @@ class LlmDeadlineTests(unittest.TestCase):
             clock[0] += timeout
             return None, "ReadTimeout"
 
-        with mock.patch.object(agent, "GEMINI_API_KEY", "test-key"):
+        with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
             with mock.patch.object(agent, "call_gemini", side_effect=fake_call):
                 with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
                     text, model, err = agent.call_gemini_chain(
@@ -459,7 +460,7 @@ class LlmDeadlineTests(unittest.TestCase):
             clock[0] += 16.0
             return "slow report", None
 
-        with mock.patch.object(agent, "GEMINI_API_KEY", "test-key"):
+        with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
             with mock.patch.object(agent, "call_gemini", side_effect=fake_call):
                 with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
                     text, model, err = agent.call_gemini_chain(
@@ -484,7 +485,7 @@ class LlmDeadlineTests(unittest.TestCase):
             clock[0] += timeout
             return None, "ReadTimeout"
 
-        with mock.patch.object(agent, "GEMINI_API_KEY", "test-key"):
+        with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
             with mock.patch.object(agent, "call_gemini", side_effect=fake_call):
                 with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
                     text, model, err = agent.call_gemini_chain(
@@ -510,7 +511,7 @@ class LlmDeadlineTests(unittest.TestCase):
                 "\n".join([json.dumps(old), "not json", json.dumps(recent)]) + "\n",
                 encoding="utf-8",
             )
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 agent.prune_history(now, keep_days=14)
             lines = [l for l in hist.read_text(encoding="utf-8").splitlines() if l.strip()]
         self.assertEqual(len(lines), 1)

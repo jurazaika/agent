@@ -13,6 +13,7 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import agent  # noqa: E402
+from foxagent import config  # noqa: E402
 
 TZ = datetime.timezone(datetime.timedelta(hours=2))
 
@@ -255,7 +256,7 @@ class DailyArchiveTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 records = agent.finalize_stale_daily_archive(archive, now, state)
         self.assertEqual(len(records), 1)
         prev = records[0]
@@ -288,7 +289,7 @@ class DailyOutageHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 day1 = agent.compute_day_outages(now, "2026-12-23")
                 day2 = agent.compute_day_outages(now, "2026-12-24")
         self.assertEqual(day1["count"], 1)
@@ -302,7 +303,7 @@ class DailyOutageHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 today = agent.compute_day_outages(now, "2026-12-24")
                 yesterday = agent.compute_day_outages(now, "2026-12-23")
                 invalid = agent.compute_day_outages(now, "bad-date")
@@ -441,7 +442,7 @@ class DigestTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / "state.json"
             state_file.write_text(json.dumps({"last_alerts": []}), encoding="utf-8")
-            with mock.patch.object(agent, "STATE_FILE", state_file):
+            with mock.patch.object(config, "STATE_FILE", state_file):
                 state = agent.load_state()
         self.assertIsNone(state["last_weekly_report_key"])
         self.assertIsNone(state["last_monthly_report_key"])

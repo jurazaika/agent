@@ -11,6 +11,7 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import agent  # noqa: E402
+from foxagent import config  # noqa: E402
 
 
 def write_json(path: Path, data) -> None:
@@ -31,7 +32,7 @@ class StateRecoveryTests(unittest.TestCase):
                     "outage": {"active": False},
                 },
             )
-            with mock.patch.object(agent, "STATE_FILE", state_file):
+            with mock.patch.object(config, "STATE_FILE", state_file):
                 state = agent.load_state()
             self.assertEqual(state["monthly_grid"]["accumulated_kwh"], 67.5)
             self.assertEqual(state["last_alerts"][0]["id"], "legacy.старий алерт")
@@ -45,7 +46,7 @@ class StateRecoveryTests(unittest.TestCase):
             backup = Path(tmp) / "state.json.bak"
             state_file.write_text("not json", encoding="utf-8")
             backup.write_text("[1, 2, 3]", encoding="utf-8")
-            with mock.patch.object(agent, "STATE_FILE", state_file):
+            with mock.patch.object(config, "STATE_FILE", state_file):
                 state = agent.load_state()
             self.assertEqual(state["last_alerts"], [])
             self.assertEqual(state["outage"], {"active": False})
@@ -60,7 +61,7 @@ class StateRecoveryTests(unittest.TestCase):
             backup = Path(tmp) / "state.json.bak"
             state_file.write_text('["not", "a", "dict"]', encoding="utf-8")
             write_json(backup, {"monthly_grid": {"x": 1}})
-            with mock.patch.object(agent, "STATE_FILE", state_file):
+            with mock.patch.object(config, "STATE_FILE", state_file):
                 state = agent.load_state()
             self.assertEqual(state["monthly_grid"], {"x": 1})
 
@@ -69,7 +70,7 @@ class StateRecoveryTests(unittest.TestCase):
             state_file = Path(tmp) / "state.json"
             backup = Path(tmp) / "state.json.bak"
             write_json(backup, {"monthly_grid": {"accumulated_kwh": 999.0}})
-            with mock.patch.object(agent, "STATE_FILE", state_file):
+            with mock.patch.object(config, "STATE_FILE", state_file):
                 state = agent.load_state()
             self.assertEqual(state["monthly_grid"], {})
             self.assertFalse(state_file.exists())
@@ -91,7 +92,7 @@ class StateRecoveryTests(unittest.TestCase):
                     "tg_sent_history": [1, {"id": "ok"}],
                 },
             )
-            with mock.patch.object(agent, "STATE_FILE", state_file):
+            with mock.patch.object(config, "STATE_FILE", state_file):
                 state = agent.load_state()
             self.assertEqual(state["last_alerts"], [])
             self.assertEqual(state["outage"], {"active": False})
@@ -107,7 +108,7 @@ class StateRecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / "state.json"
             backup = Path(tmp) / "state.json.bak"
-            with mock.patch.object(agent, "STATE_FILE", state_file):
+            with mock.patch.object(config, "STATE_FILE", state_file):
                 agent.save_state({"version": 1, "monthly_grid": {"accumulated_kwh": 1.0}})
                 agent.save_state({"version": 2, "monthly_grid": {"accumulated_kwh": 2.0}})
             self.assertEqual(json.loads(state_file.read_text(encoding="utf-8"))["version"], 2)
@@ -121,7 +122,7 @@ class StateRecoveryTests(unittest.TestCase):
             backup = Path(tmp) / "state.json.bak"
             write_json(backup, {"version": "good"})
             state_file.write_text("{corrupt", encoding="utf-8")
-            with mock.patch.object(agent, "STATE_FILE", state_file):
+            with mock.patch.object(config, "STATE_FILE", state_file):
                 agent.save_state({"version": "new"})
             self.assertEqual(json.loads(state_file.read_text(encoding="utf-8"))["version"], "new")
             self.assertEqual(json.loads(backup.read_text(encoding="utf-8"))["version"], "good")
@@ -129,7 +130,7 @@ class StateRecoveryTests(unittest.TestCase):
     def test_save_state_rejects_non_dict(self):
         with tempfile.TemporaryDirectory() as tmp:
             state_file = Path(tmp) / "state.json"
-            with mock.patch.object(agent, "STATE_FILE", state_file):
+            with mock.patch.object(config, "STATE_FILE", state_file):
                 with self.assertRaises(ValueError):
                     agent.save_state([])  # type: ignore[arg-type]
 

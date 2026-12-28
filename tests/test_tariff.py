@@ -11,6 +11,7 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import agent  # noqa: E402
+from foxagent import config  # noqa: E402
 
 TZ = datetime.timezone(datetime.timedelta(hours=2))
 NS = 23 * 60
@@ -46,7 +47,7 @@ def tariff_defaults(**overrides):
         "TARIFF_MAX_POWER_KW": 20.0,
     }
     values.update(overrides)
-    return mock.patch.multiple(agent, **values)
+    return mock.patch.multiple(config, **values)
 
 
 class TariffHelperTests(unittest.TestCase):
@@ -426,7 +427,7 @@ class TariffSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
-            with tariff_defaults(), mock.patch.object(agent, "HISTORY_FILE", hist):
+            with tariff_defaults(), mock.patch.object(config, "HISTORY_FILE", hist):
                 records = agent.finalize_stale_daily_archive(archive, now, state)
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["tariff_kwh"], {"day_kwh": 0.3, "night_kwh": 0.0})
@@ -462,7 +463,7 @@ class TariffSummaryTests(unittest.TestCase):
         now = dt("2026-12-25T12:00:00+02:00")
         with tempfile.TemporaryDirectory() as tmp:
             hist = self._make_history(tmp)
-            with tariff_defaults(), mock.patch.object(agent, "HISTORY_FILE", hist):
+            with tariff_defaults(), mock.patch.object(config, "HISTORY_FILE", hist):
                 ctx = agent.build_snapshot_context(
                     "2026-12-25 12:00:00",
                     "modbus",

@@ -11,6 +11,7 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import agent  # noqa: E402
+from foxagent import config  # noqa: E402
 
 TZ = datetime.timezone(datetime.timedelta(hours=2))
 NOW = datetime.datetime(2026, 12, 23, 17, 0, tzinfo=TZ)
@@ -295,7 +296,7 @@ class MonthlyGridTests(unittest.TestCase):
                 "not json\n{}\n{\"t\":\"bad-date\",\"src\":\"modbus\"}\n",
                 encoding="utf-8",
             )
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 seeded = agent.seed_monthly_grid_from_history(NOW, 123.4, 3.4)
         self.assertEqual(seeded["month"], "2026-12")
         self.assertEqual(seeded["started_at"], "2026-12-23")
@@ -306,7 +307,7 @@ class MonthlyGridTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "missing.jsonl"
-            with mock.patch.object(agent, "HISTORY_FILE", missing):
+            with mock.patch.object(config, "HISTORY_FILE", missing):
                 seeded = agent.seed_monthly_grid_from_history(NOW, 20.0, None)
         self.assertAlmostEqual(seeded["seg_start_total"], 20.0)
         self.assertAlmostEqual(seeded["accumulated_kwh"], 0.0)
@@ -315,7 +316,7 @@ class MonthlyGridTests(unittest.TestCase):
         state = {"monthly_grid": {}}
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "missing.jsonl"
-            with mock.patch.object(agent, "HISTORY_FILE", missing):
+            with mock.patch.object(config, "HISTORY_FILE", missing):
                 agent.update_monthly_grid(state, NOW, make_metrics(12.0, 2.0), "modbus")
         mg = state["monthly_grid"]
         self.assertEqual(mg["month"], "2026-12")

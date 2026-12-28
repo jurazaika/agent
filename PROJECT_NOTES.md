@@ -488,3 +488,18 @@ chmod 644 agent.py
 - `acquire_instance_lock()`, `release_instance_lock()` — single-instance lock (`agent.lock`: `fcntl.flock` на Linux, `msvcrt.locking` на Windows), використовується в `main()`.
 - `/etc/logrotate.d/foxess-agent` — ротація `agent.log` (weekly, rotate 8, maxsize 10M, compress/delaycompress, su <user> <user>, create 0644 <user> <user>).
 - `/var/backups/foxess-agent/` — повні знімки сервера для відкату.
+
+## 10. Рефакторинг на модулі (2026-12-28)
+
+Мета: розбити монолітний `agent.py` на пакет `foxagent/` без зміни поведінки.
+Кожен крок — окремий коміт із записом у цьому журналі; після кожного кроку
+`python -m unittest discover -s tests -p "test_*.py"` має давати 113 тестів OK.
+
+### Крок 1 — фундамент: `config`, `constants`, `utils` (2026-12-28)
+- Створено пакет `foxagent/` (`foxagent/__init__.py`).
+- `foxagent/config.py` — шляхи від кореня проєкту (`Path(__file__).resolve().parent.parent`), `load_dotenv`, `env_bool/env_int/env_float`, `parse_model_chain`, усі налаштування з `.env` (Fox, Modbus, Telegram, Gemini, звіти, таймаути, тарифи). Конфіг читається при імпорті один раз; інші модулі звертаються через `config.NAME`.
+- `foxagent/constants.py` — `BATTERY_CAPACITY_KWH`, `LIMITS`, `COUNTER_KEYS`, `INVERTER_TODAY_KEYS`, `MONTHS_UK`.
+- `foxagent/utils.py` — `parse_hhmm_minutes`, `fmt_hhmm`, `to_float`, `is_enabled`, `fmt_hm`, `format_duration_minutes`, `update_min`, `update_max`, `atomic_write_text`.
+- У `agent.py` прибрано ці визначення; решта коду звертається до налаштувань як `config.NAME`. Тести патчать `foxagent.config.*` замість `agent.*` для конфігураційних констант.
+- Тести: 113 OK.
+- Коміт: `refactor: extract config, constants and utils`.

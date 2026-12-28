@@ -10,6 +10,7 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import agent  # noqa: E402
+from foxagent import config  # noqa: E402
 
 
 class DryRunTests(unittest.TestCase):
@@ -44,10 +45,10 @@ class DryRunTests(unittest.TestCase):
             history_file = Path(tmp) / "history.jsonl"
             archive_file = Path(tmp) / "daily_stats.jsonl"
 
-            with mock.patch.object(agent, "STATE_FILE", state_file), \
-                 mock.patch.object(agent, "HISTORY_FILE", history_file), \
-                 mock.patch.object(agent, "DAILY_ARCHIVE_FILE", archive_file), \
-                 mock.patch("agent.FOX_API_KEY", "dummy_key"):
+            with mock.patch.object(config, "STATE_FILE", state_file), \
+                 mock.patch.object(config, "HISTORY_FILE", history_file), \
+                 mock.patch.object(config, "DAILY_ARCHIVE_FILE", archive_file), \
+                 mock.patch("foxagent.config.FOX_API_KEY", "dummy_key"):
                 
                 agent.check_system(dry_run=True)
 

@@ -11,6 +11,7 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import agent  # noqa: E402
+from foxagent import config  # noqa: E402
 
 TZ = datetime.timezone(datetime.timedelta(hours=2))
 NOW = datetime.datetime(2026, 12, 24, 12, 0, tzinfo=TZ)
@@ -48,7 +49,7 @@ class OutageSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 summary = agent.compute_history_outages(NOW, hours=24)
 
         self.assertEqual(summary["outage_count"], 2)
@@ -85,7 +86,7 @@ class OutageSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 summary = agent.compute_history_outages(NOW, hours=24, outage_state=state)
 
         self.assertEqual(summary["outage_count"], 1)
@@ -103,7 +104,7 @@ class OutageSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 summary = agent.compute_history_outages(NOW, hours=24, outage_state=state)
 
         self.assertEqual(summary["outage_count"], 1)
@@ -123,7 +124,7 @@ class OutageSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 summary = agent.compute_history_outages(NOW, hours=24)
 
         self.assertEqual(summary["outage_count"], 0)
@@ -140,7 +141,7 @@ class OutageSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 summary = agent.compute_history_outages(NOW, hours=24)
 
         self.assertEqual(summary["outage_count"], 1)
@@ -184,7 +185,7 @@ class OutageSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 ctx = agent.build_snapshot_context(
                     "2026-12-24 12:00:00 EET+0200",
                     "modbus",
@@ -211,7 +212,7 @@ class OutageSummaryTests(unittest.TestCase):
     def test_append_history_sample_stores_grid_lost_flag_only_when_true(self):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
-            with mock.patch.object(agent, "HISTORY_FILE", hist):
+            with mock.patch.object(config, "HISTORY_FILE", hist):
                 agent.append_history_sample(
                     NOW,
                     {"SoC": 95, "RVolt": 220.0, "gridLostFlag": True},

@@ -7,6 +7,7 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import agent  # noqa: E402
+from foxagent import config  # noqa: E402
 
 
 def put32(regs: dict[int, int], addr: int, value: int) -> None:
