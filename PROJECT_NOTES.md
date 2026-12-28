@@ -548,3 +548,9 @@ chmod 644 agent.py
 - Читання/запис `config.HISTORY_FILE`, `HISTORY_KEEP_DAYS`; `load_history_window` використовує `daily.counter_delta`.
 - Тести: 113 OK.
 - Коміт: `refactor: extract history module`.
+
+### Крок 9 — місячний лічильник Grid: `monthly_grid.py` (2026-12-28)
+- `foxagent/monthly_grid.py` — `MONTHLY_RESET_CONFIRM_READS`, `is_last_day_of_month`, `pending_reset_base`, `make_pending_monthly_reset`, `seed_monthly_grid_from_history`, `update_monthly_grid`, `get_monthly_grid_summary`, `format_grid_summary_block`.
+- Захист від хибного скидання та seed з історії збережено без змін; залежності — `config`, `constants`, `daily.counter_delta`, `utils`.
+- Тести: 113 OK.
+- Коміт: `refactor: extract monthly grid module`.
