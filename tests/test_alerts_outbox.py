@@ -11,7 +11,7 @@ if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
 import agent  # noqa: E402
-from foxagent import config  # noqa: E402
+from foxagent import config, llm, telegram  # noqa: E402
 
 TZ = datetime.timezone(datetime.timedelta(hours=2))
 NOW = datetime.datetime(2026, 12, 23, 18, 0, tzinfo=TZ)
@@ -179,7 +179,7 @@ class TelegramOutboxTests(unittest.TestCase):
         state = {}
         agent.enqueue_telegram(state, "one", label="A", now=NOW)
         agent.enqueue_telegram(state, "two", label="B", now=NOW)
-        with mock.patch.object(agent, "send_telegram_once", return_value=(True, None, False)) as send:
+        with mock.patch.object(telegram, "send_telegram_once", return_value=(True, None, False)) as send:
             result = agent.flush_telegram_outbox(state, now=NOW)
         self.assertEqual(result, {"sent": 2, "failed": 0, "dropped": 0, "pending": 0})
         self.assertEqual(state["tg_outbox"], [])
@@ -192,7 +192,7 @@ class TelegramOutboxTests(unittest.TestCase):
         agent.enqueue_telegram(state, "one", label="A", now=NOW)
         agent.enqueue_telegram(state, "two", label="B", now=NOW)
         with mock.patch.object(
-            agent, "send_telegram_once", return_value=(False, "timeout", False)
+            telegram, "send_telegram_once", return_value=(False, "timeout", False)
         ) as send:
             result = agent.flush_telegram_outbox(state, now=NOW)
         self.assertEqual(result["failed"], 1)
@@ -203,13 +203,13 @@ class TelegramOutboxTests(unittest.TestCase):
         self.assertEqual(item["next_attempt_ts"], int(EPOCH + 60))
 
         # Ще не настав час повтору — жодних мережевих спроб.
-        with mock.patch.object(agent, "send_telegram_once", return_value=(True, None, False)) as send:
+        with mock.patch.object(telegram, "send_telegram_once", return_value=(True, None, False)) as send:
             result = agent.flush_telegram_outbox(state, now=NOW + datetime.timedelta(seconds=30))
         self.assertEqual(send.call_count, 0)
         self.assertEqual(result["pending"], 2)
 
         # Після backoff — доставляє обидва повідомлення по порядку.
-        with mock.patch.object(agent, "send_telegram_once", return_value=(True, None, False)) as send:
+        with mock.patch.object(telegram, "send_telegram_once", return_value=(True, None, False)) as send:
             result = agent.flush_telegram_outbox(state, now=NOW + datetime.timedelta(seconds=61))
         self.assertEqual(result["sent"], 2)
         self.assertEqual(state["tg_outbox"], [])
@@ -220,7 +220,7 @@ class TelegramOutboxTests(unittest.TestCase):
         agent.enqueue_telegram(state, "bad", label="A", now=NOW)
         agent.enqueue_telegram(state, "good", label="B", now=NOW)
         with mock.patch.object(
-            agent,
+            telegram,
             "send_telegram_once",
             side_effect=[(False, "HTTP 400: bad", True), (True, None, False)],
         ):
@@ -232,7 +232,7 @@ class TelegramOutboxTests(unittest.TestCase):
     def test_flush_allow_tg_false_leaves_queue_intact(self):
         state = {}
         agent.enqueue_telegram(state, "one", label="A", now=NOW)
-        with mock.patch.object(agent, "send_telegram_once") as send:
+        with mock.patch.object(telegram, "send_telegram_once") as send:
             result = agent.flush_telegram_outbox(state, now=NOW, allow_tg=False)
         self.assertEqual(result["pending"], 1)
         self.assertEqual(send.call_count, 0)
@@ -242,7 +242,7 @@ class TelegramOutboxTests(unittest.TestCase):
         state = {}
         agent.enqueue_telegram(state, "old", label="A", now=NOW)
         with mock.patch.object(config, "TG_OUTBOX_MAX_AGE_HOURS", 1):
-            with mock.patch.object(agent, "send_telegram_once") as send:
+            with mock.patch.object(telegram, "send_telegram_once") as send:
                 result = agent.flush_telegram_outbox(
                     state, now=NOW + datetime.timedelta(hours=2)
                 )
@@ -254,7 +254,7 @@ class TelegramOutboxTests(unittest.TestCase):
         state = {}
         agent.enqueue_telegram(state, "one", label="A", now=NOW)
         agent.enqueue_telegram(state, "two", label="B", now=NOW)
-        with mock.patch.object(agent, "send_telegram_once", return_value=(True, None, False)) as send:
+        with mock.patch.object(telegram, "send_telegram_once", return_value=(True, None, False)) as send:
             result = agent.flush_telegram_outbox(state, now=NOW, max_items=1)
         self.assertEqual(result["sent"], 1)
         self.assertEqual(result["pending"], 1)
@@ -383,7 +383,7 @@ class LlmDeadlineTests(unittest.TestCase):
 
     def test_call_gemini_chain_obeys_total_deadline(self):
         with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
-            with mock.patch.object(agent, "call_gemini", return_value=(None, "ReadTimeout")) as call:
+            with mock.patch.object(llm, "call_gemini", return_value=(None, "ReadTimeout")) as call:
                 with mock.patch.object(agent.time, "monotonic", side_effect=[0.0, 0.0, 100.0]):
                     text, model, err = agent.call_gemini_chain(
                         "prompt",
@@ -406,7 +406,7 @@ class LlmDeadlineTests(unittest.TestCase):
             return None, "ReadTimeout"
 
         with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
-            with mock.patch.object(agent, "call_gemini", side_effect=fake_call):
+            with mock.patch.object(llm, "call_gemini", side_effect=fake_call):
                 with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
                     text, model, err = agent.call_gemini_chain(
                         "prompt",
@@ -435,7 +435,7 @@ class LlmDeadlineTests(unittest.TestCase):
             return None, "ReadTimeout"
 
         with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
-            with mock.patch.object(agent, "call_gemini", side_effect=fake_call):
+            with mock.patch.object(llm, "call_gemini", side_effect=fake_call):
                 with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
                     text, model, err = agent.call_gemini_chain(
                         "prompt",
@@ -461,7 +461,7 @@ class LlmDeadlineTests(unittest.TestCase):
             return "slow report", None
 
         with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
-            with mock.patch.object(agent, "call_gemini", side_effect=fake_call):
+            with mock.patch.object(llm, "call_gemini", side_effect=fake_call):
                 with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
                     text, model, err = agent.call_gemini_chain(
                         "prompt",
@@ -486,7 +486,7 @@ class LlmDeadlineTests(unittest.TestCase):
             return None, "ReadTimeout"
 
         with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
-            with mock.patch.object(agent, "call_gemini", side_effect=fake_call):
+            with mock.patch.object(llm, "call_gemini", side_effect=fake_call):
                 with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
                     text, model, err = agent.call_gemini_chain(
                         "prompt",

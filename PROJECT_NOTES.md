@@ -503,3 +503,12 @@ chmod 644 agent.py
 - У `agent.py` прибрано ці визначення; решта коду звертається до налаштувань як `config.NAME`. Тести патчать `foxagent.config.*` замість `agent.*` для конфігураційних констант.
 - Тести: 113 OK.
 - Коміт: `refactor: extract config, constants and utils`.
+
+### Крок 2 — інтеграції: `foxcloud`, `modbus`, `telegram`, `llm` (2026-12-28)
+- `foxagent/foxcloud.py` — клієнт FoxCloud API (`fox_headers`, `fox_get`, `fox_post`), парсери realtime/Scheduler V3/SoC/ForceCharge, `fmt_force_charge`, diff-функції змін налаштувань.
+- `foxagent/modbus.py` — карти fault-бітів, `decode_fox_faults`, `decode_p100_faults`, `s16/u32/s32`, читання блоків Modbus, `decode_modbus_metrics`, `read_modbus_telemetry`.
+- `foxagent/telegram.py` — `send_telegram_once`, `send_telegram`, outbox (`enqueue_telegram`, `flush_telegram_outbox`) і допоміжні функції.
+- `foxagent/llm.py` — `call_gemini`, `call_gemini_chain`, `llm_call_deadline`, `is_fast_gemini_model`.
+- `agent.py` імпортує ці функції з пакета (реекспорт для сумісності тестів); тести патчать `foxagent.llm.call_gemini` і `foxagent.telegram.send_telegram_once` замість `agent.*`.
+- Тести: 113 OK.
+- Коміт: `refactor: extract external integrations into modules`.
