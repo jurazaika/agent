@@ -536,3 +536,9 @@ chmod 644 agent.py
 - Запис стану використовує `utils.atomic_write_text`; нормалізація алертів — `alerts.normalize_alert`; шляхи — `config.STATE_FILE`, `config.LOCK_FILE`.
 - Тести: 113 OK.
 - Коміт: `refactor: extract state module`.
+
+### Крок 7 — денна статистика й архів: `daily.py` (2026-12-28)
+- `foxagent/daily.py` — `update_daily_stats`, `counter_delta`, `_normalize_archive_day`, `_serialize_archive_days`, `_backup_archive_file`, `load_daily_archive`, `append_daily_archive_record`, `build_day_record`, `finalize_stale_daily_archive`.
+- Залежності: `alerts` (diff/unique), `outages` (is_grid_absent/compute_day_outages), `tariff` (compute_day_tariff_kwh), `utils.atomic_write_text`.
+- Тести: 113 OK.
+- Коміт: `refactor: extract daily stats and archive module`.
