@@ -1,14 +1,16 @@
-# Fox ESS Monitoring Agent
+# Fox ESS Avocado P100-6-H Monitoring Agent
 
 **English** | [Українська](README.uk.md)
 
-A monitoring and alerting agent for a Fox ESS hybrid inverter and battery system. It collects real-time telemetry over Modbus TCP (with FoxCloud API fallback), tracks energy, grid outages and time-of-use tariffs, sends Telegram alerts, and produces daily, weekly and monthly reports with optional Gemini (LLM) analysis.
+A monitoring and alerting agent built specifically for the **Fox ESS Avocado series P100-6-H** hybrid inverter (6 kW) with a 10.24 kWh battery pack. It is not a generic Fox ESS tool: the Modbus decoder, register map, alerts and limits target the Avocado P100-6-H. It collects real-time telemetry over Modbus TCP (with FoxCloud API fallback), tracks energy, grid outages and time-of-use tariffs, sends Telegram alerts, and produces daily, weekly and monthly reports with optional Gemini (LLM) analysis.
+
+> **Scope:** the register map, decoder and thresholds are tailored to the Fox ESS Avocado P100-6-H (Modbus protocol V1.05.04). Other Fox ESS models may use different Modbus registers and are not supported out of the box.
 
 > User-facing Telegram messages and reports are in Ukrainian. Technical documentation is available in English (this file) and [Ukrainian](README.uk.md).
 
 ## Features
 
-- **Telemetry** — reads inverter registers over Modbus TCP (Fox ESS P100-6-H map) with automatic fallback to the FoxCloud real-time API.
+- **Telemetry** — reads inverter registers over Modbus TCP using the Avocado P100-6-H register map, with automatic fallback to the FoxCloud real-time API.
 - **Threshold alerts** — inverter faults, high grid import, low battery SoC, battery/inverter temperature, abnormal grid voltage, stale cloud telemetry and telemetry source failures.
 - **FoxCloud configuration tracking** — polls Scheduler flag, Scheduler V3, battery SoC settings and ForceCharge schedule; reports changes and audits Scheduler V3 for unsafe settings.
 - **Reliable Telegram delivery** — persistent outbox queue with retries/backoff, deduplication and sent history, so a Telegram outage does not lose alerts.
@@ -51,6 +53,7 @@ PROJECT_NOTES.md      detailed development log (Ukrainian)
 
 ## Requirements
 
+- **Fox ESS Avocado series P100-6-H** inverter (6 kW, 10.24 kWh battery)
 - Python 3.10+ (production runs on Python 3.14)
 - [`requests`](https://pypi.org/project/requests/) — the only third-party dependency
 - Network access to the inverter over Modbus TCP (optional; can be disabled with `MODBUS_ENABLED=false`)
@@ -262,7 +265,7 @@ A typical Linux deployment uses a systemd oneshot service triggered by a minutel
 
 ```ini
 [Unit]
-Description=Fox ESS monitoring agent
+Description=Fox ESS Avocado P100-6-H monitoring agent
 After=network-online.target
 Wants=network-online.target
 
@@ -280,7 +283,7 @@ StandardError=append:/opt/foxess-agent/agent.log
 
 ```ini
 [Unit]
-Description=Run Fox ESS monitoring agent every minute
+Description=Run Fox ESS Avocado P100-6-H monitoring agent every minute
 
 [Timer]
 OnCalendar=minutely

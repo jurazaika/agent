@@ -6,7 +6,9 @@ from . import app, config, state, telegram
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Fox ESS hybrid monitoring agent (Modbus TCP + Cloud)")
+    p = argparse.ArgumentParser(
+        description="Fox ESS Avocado P100-6-H monitoring agent (Modbus TCP + Cloud)"
+    )
     p.add_argument("--test-tg", action="store_true", help="Надіслати тестове повідомлення в Telegram")
     p.add_argument("--analyze", action="store_true", help="Примусово виконати LLM-аналіз зараз")
     p.add_argument("--force-cloud", action="store_true", help="Примусово опитати налаштування FoxCloud")
