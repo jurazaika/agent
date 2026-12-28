@@ -1,0 +1,37 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Runtime data and logs
+state.json
+state.json.bak*
+history.jsonl
+daily_stats.jsonl
+agent.log
+*.log
+agent.lock
+*.lock
+
+# Local backups
+*.bak
+*.bak-*
+*.bak_*
+*.orig
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+.coverage
+htmlcov/
+
+# Editors and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
