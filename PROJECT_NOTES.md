@@ -512,3 +512,9 @@ chmod 644 agent.py
 - `agent.py` імпортує ці функції з пакета (реекспорт для сумісності тестів); тести патчать `foxagent.llm.call_gemini` і `foxagent.telegram.send_telegram_once` замість `agent.*`.
 - Тести: 113 OK.
 - Коміт: `refactor: extract external integrations into modules`.
+
+### Крок 3 — алерти: `alerts.py` (2026-12-28)
+- `foxagent/alerts.py` — `ALERT_SEVERITIES`, `SEVERITY_LABELS`, `alert_key`, `make_alert`, `normalize_alert`, `alert_signature`, `unique_alerts`, `diff_alerts`, `format_alert_line`, `audit_scheduler_v3`.
+- `agent.py` імпортує ці функції з `foxagent.alerts` (реекспорт для сумісності тестів).
+- Тести: 113 OK.
+- Коміт: `refactor: extract alerts module`.
