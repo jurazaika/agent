@@ -554,3 +554,9 @@ chmod 644 agent.py
 - Захист від хибного скидання та seed з історії збережено без змін; залежності — `config`, `constants`, `daily.counter_delta`, `utils`.
 - Тести: 113 OK.
 - Коміт: `refactor: extract monthly grid module`.
+
+### Крок 10 — тижневі/місячні дайджести: `digests.py` (2026-12-28)
+- `foxagent/digests.py` — `aggregate_archive_days`, періоди/ключі тижня й місяця, `should_send_*`, `_format_digest_text`, `build_weekly_digest`, `build_monthly_digest`, `maybe_enqueue_digests`, `_combine_date_at_hour`, `_fmt_kwh_value`.
+- Залежності: `tariff` (`tariff_cost_fields`, `_valid_tariff_kwh`), `telegram.enqueue_telegram`, `constants.MONTHS_UK`, `utils`.
+- Тести: 113 OK.
+- Коміт: `refactor: extract digest module`.
