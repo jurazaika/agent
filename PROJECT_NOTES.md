@@ -530,3 +530,9 @@ chmod 644 agent.py
 - Налаштування тарифів читаються з `foxagent.config`; історія — з `config.HISTORY_FILE`.
 - Тести: 113 OK.
 - Коміт: `refactor: extract tariff module`.
+
+### Крок 6 — стан і lock: `state.py` (2026-12-28)
+- `foxagent/state.py` — `state_backup_path`, `_read_state_file`, `_normalize_state`, `load_state`, `save_state`, `acquire_instance_lock`, `release_instance_lock`.
+- Запис стану використовує `utils.atomic_write_text`; нормалізація алертів — `alerts.normalize_alert`; шляхи — `config.STATE_FILE`, `config.LOCK_FILE`.
+- Тести: 113 OK.
+- Коміт: `refactor: extract state module`.
