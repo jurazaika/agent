@@ -77,14 +77,14 @@ All settings are read from `.env` in the project root by `foxagent/config.py` (e
 | Variable | Default | Description |
 | --- | --- | --- |
 | `FOX_API_KEY` | — | **Required.** FoxCloud API key. The agent exits if it is missing. |
-| `FOX_DEVICE_SN` | built-in fallback | Inverter serial number. Set it explicitly in `.env`. |
+| `FOX_DEVICE_SN` | — | Inverter serial number. Set it in `.env`. |
 
 ### Telemetry
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `MODBUS_ENABLED` | `true` | Use Modbus TCP first; `false` uses FoxCloud only. |
-| `MODBUS_HOST` | built-in fallback | Inverter Modbus IP address. Set it explicitly in `.env`. |
+| `MODBUS_HOST` | — | Inverter Modbus IP address. Set it in `.env` (required when Modbus is enabled). |
 | `MODBUS_PORT` | `502` | Modbus TCP port. |
 | `MODBUS_UNIT_ID` | `247` | Modbus unit ID. |
 | `CLOUD_CONFIG_INTERVAL_MIN` | `20` | How often (minutes) to poll FoxCloud configuration. |

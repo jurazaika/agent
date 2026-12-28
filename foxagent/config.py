@@ -79,10 +79,10 @@ def parse_model_chain(raw: str, fallback: str) -> list[str]:
 load_dotenv(ENV_FILE)
 
 FOX_API_KEY = os.environ.get("FOX_API_KEY", "").strip()
-DEVICE_SN = os.environ.get("FOX_DEVICE_SN", "<DEVICE_SN>").strip()
+DEVICE_SN = os.environ.get("FOX_DEVICE_SN", "").strip()
 
 MODBUS_ENABLED = env_bool("MODBUS_ENABLED", True)
-MODBUS_HOST = os.environ.get("MODBUS_HOST", "<MODBUS_HOST>").strip()
+MODBUS_HOST = os.environ.get("MODBUS_HOST", "").strip()
 MODBUS_PORT = env_int("MODBUS_PORT", 502)
 MODBUS_UNIT_ID = env_int("MODBUS_UNIT_ID", 247)
 

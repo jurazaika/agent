@@ -77,14 +77,14 @@ pip install requests
 | Змінна | За замовчуванням | Опис |
 | --- | --- | --- |
 | `FOX_API_KEY` | — | **Обов'язково.** API-ключ FoxCloud. Без нього агент завершується з помилкою. |
-| `FOX_DEVICE_SN` | вбудований fallback | Серійний номер інвертора. Явно задайте в `.env`. |
+| `FOX_DEVICE_SN` | — | Серійний номер інвертора. Задайте в `.env`. |
 
 ### Телеметрія
 
 | Змінна | За замовчуванням | Опис |
 | --- | --- | --- |
 | `MODBUS_ENABLED` | `true` | Спочатку Modbus TCP; `false` — лише FoxCloud. |
-| `MODBUS_HOST` | вбудований fallback | IP-адреса інвертора для Modbus. Явно задайте в `.env`. |
+| `MODBUS_HOST` | — | IP-адреса інвертора для Modbus. Задайте в `.env` (обов'язково, коли Modbus увімкнено). |
 | `MODBUS_PORT` | `502` | Порт Modbus TCP. |
 | `MODBUS_UNIT_ID` | `247` | Unit ID Modbus. |
 | `CLOUD_CONFIG_INTERVAL_MIN` | `20` | Як часто (у хвилинах) опитувати конфігурацію FoxCloud. |

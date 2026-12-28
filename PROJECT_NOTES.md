@@ -21,9 +21,7 @@
 
 ## 2. Доступ і правила роботи
 
-- SSH-ключ для агента: `C:\Users\<USER>\.ssh\<SSH_KEY>` (без парольної фрази).
-- Користувач: `<user>` (SSH-доступ за ключем; деталі доступу не публікуються).
-- Ключ доданий у `/home/<user>/.ssh/authorized_keys`. Не ламати інші ключі користувача.
+- Доступ до VPS: SSH-ключ і реквізити підключення зберігаються локально поза репозиторієм і в публічній документації не наводяться.
 - Ніколи не виводити в чат/логи/нотатки вміст `.env`, токени, API-ключі, приватні ключі.
 - Перед змінами на сервері: знімок/бекап, перевірка синтаксису, тести на копії, атомарний деплой, перевірка логів і `state.json`.
 - Scheduler V3 зараз OFF; ForceCharge 24/7 увімкнено **навмисно** — не вважати це багом і не змінювати без запиту.
@@ -33,12 +31,12 @@
 
 `.env` (права `600`, власник `<user>:<user>`) містить ключі:
 
-- `FOX_API_KEY`, `FOX_DEVICE_SN`
+- `FOX_API_KEY`, `FOX_DEVICE_SN`, `MODBUS_HOST`
 - `TG_BOT_TOKEN`, `TG_CHAT_ID`
 - `GEMINI_API_KEY`, `GEMINI_ALERT_MODEL`, `GEMINI_DAILY_MODEL`
 - `DAILY_REPORT_HOUR=21`, `LLM_ON_ALERT=1`
 
-Інші параметри за замовчуванням у `agent.py`: Modbus `<MODBUS_HOST>:502` unit 247, cloud-config кожні 20 хв, історія кожні 5 хв, зберігання історії 14 днів.
+Інші параметри за замовчуванням: порт 502, unit 247, cloud-config кожні 20 хв, історія кожні 5 хв, зберігання історії 14 днів.
 Нові (етап 2, дефолти в коді, можна перевизначити в `.env`): `DAILY_RETRY_MIN=5` (було 15; змінено на етапі 3), `TG_OUTBOX_MAX_ITEMS=50`, `TG_OUTBOX_MAX_AGE_HOURS=48`, `TG_SENT_HISTORY_MAX=100`; бюджет часу LLM на запуск `LLM_TOTAL_BUDGET_SEC=45` (alert≤15 с, daily≤35 с).
 Етап 3 (константи в коді): `GEMINI_DAILY_FAST_TIMEOUT_SEC=15` (lite-моделі), `GEMINI_DAILY_SLOW_TIMEOUT_SEC=30` (thinking-моделі без `lite` у назві), `GEMINI_FAST_FALLBACK_RESERVE_SEC=15` — резерв часу для швидкої lite-моделі, якщо вона є далі в ланцюжку.
 - Етап 5 (дефолти в коді, увімкнено): `WEEKLY_DIGEST_ENABLED=True`, `WEEKLY_REPORT_HOUR=9`, `MONTHLY_DIGEST_ENABLED=True`, `MONTHLY_REPORT_HOUR=9`.
@@ -623,3 +621,9 @@ rm -rf foxagent.old tests.old
 - Створено перший GitHub-реліз `v1.0.0` з описом можливостей і складу релізу.
 - Тести: 136 OK.
 - Коміт: `docs: specify Avocado P100-6-H model and prepare v1.0.0 release`.
+
+### Крок 16 — очищення публічного репозиторію від приватних даних (2026-12-28)
+- `foxagent/config.py`: прибрано вбудовані fallback-значення `FOX_DEVICE_SN` і `MODBUS_HOST` — тепер вони читаються лише з `.env` (дефолт порожній). На VPS і локально `MODBUS_HOST` додано в `.env` (`.env` не в репозиторії), `FOX_DEVICE_SN` там уже був.
+- `PROJECT_NOTES.md`, README і вся історія git: IP VPS, hostname, SSH-користувача/шлях до ключа, локальні шляхи й fallback-серійник/IP замінено на плейсхолдери (`<VPS_IP>`, `<VPS_HOSTNAME>`, `<user>`, `<SSH_KEY>`, `<DEVICE_SN>`, `<MODBUS_HOST>`, `<repo_dir>`).
+- Історію переписано через `git filter-repo`; тег `v1.0.0` і GitHub-реліз перестворено на новому коміті, гілку `main` оновлено force-push.
+- Тести: 136 OK локально і на VPS; на VPS задеплоєно оновлені `foxagent/` і документацію, контрольний запуск сервісу — `OK`.
