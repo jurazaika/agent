@@ -6,8 +6,8 @@ AGENT_DIR = Path(__file__).resolve().parents[1]
 if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
-import agent  # noqa: E402
-from foxagent import config  # noqa: E402
+
+from foxagent import modbus as modbus_mod  # noqa: E402
 
 
 def put32(regs: dict[int, int], addr: int, value: int) -> None:
@@ -91,7 +91,7 @@ def base_regs() -> dict[int, int]:
 class DecodeModbusMetricsTests(unittest.TestCase):
     def test_p100_registers_preferred_over_legacy(self):
         regs = base_regs()
-        m = agent.decode_modbus_metrics(regs)
+        m = modbus_mod.decode_modbus_metrics(regs)
 
         self.assertEqual(m["SoC"], 97.0)
         self.assertEqual(m["SOH"], 100.0)  # 37624, а не 31025=0
@@ -137,12 +137,12 @@ class DecodeModbusMetricsTests(unittest.TestCase):
     def test_battery_power_uses_32bit_39237_with_legacy_fallback(self):
         regs = base_regs()
         put32(regs, 39237, -53)  # заряд
-        m = agent.decode_modbus_metrics(regs)
+        m = modbus_mod.decode_modbus_metrics(regs)
         self.assertEqual(m["batChargePower"], 0.053)
         self.assertEqual(m["batDischargePower"], 0.0)
 
         put32(regs, 39237, 53)  # розряд
-        m = agent.decode_modbus_metrics(regs)
+        m = modbus_mod.decode_modbus_metrics(regs)
         self.assertEqual(m["batChargePower"], 0.0)
         self.assertEqual(m["batDischargePower"], 0.053)
 
@@ -151,7 +151,7 @@ class DecodeModbusMetricsTests(unittest.TestCase):
         legacy.pop(39237)
         legacy.pop(39238)
         legacy[31022] = 65483  # s16 = -53 (заряд)
-        m = agent.decode_modbus_metrics(legacy)
+        m = modbus_mod.decode_modbus_metrics(legacy)
         self.assertEqual(m["batChargePower"], 0.053)
         self.assertEqual(m["batDischargePower"], 0.0)
 
@@ -159,32 +159,32 @@ class DecodeModbusMetricsTests(unittest.TestCase):
         regs = base_regs()
         put32(regs, 39216, 250)
         put32(regs, 39210, 183)
-        self.assertEqual(agent.decode_modbus_metrics(regs)["EPSPower"], 0.25)
+        self.assertEqual(modbus_mod.decode_modbus_metrics(regs)["EPSPower"], 0.25)
 
         regs.pop(39216)
         regs.pop(39217)
-        self.assertEqual(agent.decode_modbus_metrics(regs)["EPSPower"], 0.183)
+        self.assertEqual(modbus_mod.decode_modbus_metrics(regs)["EPSPower"], 0.183)
 
         regs.pop(39210)
         regs.pop(39211)
         regs[39211] = 207
-        self.assertEqual(agent.decode_modbus_metrics(regs)["EPSPower"], 0.207)
+        self.assertEqual(modbus_mod.decode_modbus_metrics(regs)["EPSPower"], 0.207)
 
     def test_load_power_prefers_direct_register_and_falls_back_to_balance(self):
         regs = base_regs()
         put32(regs, 39225, 155)
-        self.assertEqual(agent.decode_modbus_metrics(regs)["loadsPower"], 0.155)
+        self.assertEqual(modbus_mod.decode_modbus_metrics(regs)["loadsPower"], 0.155)
 
         regs.pop(39225)
         regs.pop(39226)
         put32(regs, 39237, -53)
         # grid 179 W (імпорт) + bat -53 W (заряд) = 126 W
-        self.assertEqual(agent.decode_modbus_metrics(regs)["loadsPower"], 0.126)
+        self.assertEqual(modbus_mod.decode_modbus_metrics(regs)["loadsPower"], 0.126)
 
     def test_grid_sign_and_export(self):
         regs = base_regs()
         put32(regs, 39168, 120)
-        m = agent.decode_modbus_metrics(regs)
+        m = modbus_mod.decode_modbus_metrics(regs)
         self.assertEqual(m["gridConsumptionPower"], 0.0)
         self.assertEqual(m["feedinPower"], 0.12)
 
@@ -192,24 +192,24 @@ class DecodeModbusMetricsTests(unittest.TestCase):
         regs = base_regs()
         regs[39065] = 0
         regs[39066] = 1
-        self.assertTrue(agent.decode_modbus_metrics(regs)["islandMode"])
+        self.assertTrue(modbus_mod.decode_modbus_metrics(regs)["islandMode"])
         regs[39065] = 1
         regs[39066] = 0
-        self.assertFalse(agent.decode_modbus_metrics(regs)["islandMode"])
+        self.assertFalse(modbus_mod.decode_modbus_metrics(regs)["islandMode"])
 
     def test_soh_and_soc_fallbacks(self):
         regs = base_regs()
         regs.pop(37624)
         regs[31025] = 99
-        self.assertEqual(agent.decode_modbus_metrics(regs)["SOH"], 99.0)
+        self.assertEqual(modbus_mod.decode_modbus_metrics(regs)["SOH"], 99.0)
         regs.pop(37612)
         regs[31024] = 88
-        self.assertEqual(agent.decode_modbus_metrics(regs)["SoC"], 88.0)
+        self.assertEqual(modbus_mod.decode_modbus_metrics(regs)["SoC"], 88.0)
 
     def test_p100_faults_grid_lost_is_not_counted_as_fault(self):
         regs = base_regs()
         regs[39067] = 0x0980  # Grid Lost + Grid Voltage + Grid Frequency
-        m = agent.decode_modbus_metrics(regs)
+        m = modbus_mod.decode_modbus_metrics(regs)
         self.assertTrue(m["gridLostFlag"])
         self.assertEqual(m["currentFaultCount"], 0)
         self.assertEqual(m["currentFault"], "")
@@ -220,7 +220,7 @@ class DecodeModbusMetricsTests(unittest.TestCase):
         regs[39067] = 0x0001  # PV Over-voltage
         regs[39068] = 0x0008  # Inverter Over-temperature
         regs[39069] = 0x0200  # Meter Lost
-        m = agent.decode_modbus_metrics(regs)
+        m = modbus_mod.decode_modbus_metrics(regs)
         self.assertFalse(m["gridLostFlag"])
         self.assertEqual(m["currentFaultCount"], 3)
         self.assertEqual(
@@ -231,13 +231,13 @@ class DecodeModbusMetricsTests(unittest.TestCase):
     def test_p100_faults_grid_lost_masks_grid_voltage_and_frequency(self):
         regs = base_regs()
         regs[39067] = 0x0081  # Grid Lost + PV Over-voltage
-        m = agent.decode_modbus_metrics(regs)
+        m = modbus_mod.decode_modbus_metrics(regs)
         self.assertTrue(m["gridLostFlag"])
         self.assertEqual(m["currentFaultCount"], 1)
         self.assertEqual(m["currentFault"], "PV Over-voltage")
 
     def test_p100_faults_unknown_bit_reported(self):
-        faults, grid_lost = agent.decode_p100_faults([0x0040, 0, 0])
+        faults, grid_lost = modbus_mod.decode_p100_faults([0x0040, 0, 0])
         self.assertFalse(grid_lost)
         self.assertEqual(faults, ["Alarm1: 0x0040"])
 
@@ -246,13 +246,13 @@ class DecodeModbusMetricsTests(unittest.TestCase):
         for addr in (39067, 39068, 39069):
             regs.pop(addr)
         put32(regs, 31034, 2)  # legacy Grid Voltage Fault (bit 1)
-        m = agent.decode_modbus_metrics(regs)
+        m = modbus_mod.decode_modbus_metrics(regs)
         self.assertFalse(m["gridLostFlag"])
         self.assertEqual(m["currentFaultCount"], 1)
         self.assertIn("GridVoltFault", m["currentFault"])
 
         put32(regs, 31034, 1)  # legacy GridLost (bit 0) не є fault
-        m = agent.decode_modbus_metrics(regs)
+        m = modbus_mod.decode_modbus_metrics(regs)
         self.assertTrue(m["gridLostFlag"])
         self.assertEqual(m["currentFaultCount"], 0)
 

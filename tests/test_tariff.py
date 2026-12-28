@@ -10,8 +10,8 @@ AGENT_DIR = Path(__file__).resolve().parents[1]
 if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
-import agent  # noqa: E402
-from foxagent import config  # noqa: E402
+
+from foxagent import config, daily as daily_mod, digests, history, reporting, tariff, utils  # noqa: E402
 
 TZ = datetime.timezone(datetime.timedelta(hours=2))
 NS = 23 * 60
@@ -52,64 +52,64 @@ def tariff_defaults(**overrides):
 
 class TariffHelperTests(unittest.TestCase):
     def test_parse_hhmm_and_fmt(self):
-        self.assertEqual(agent.parse_hhmm_minutes("23:00", 0), 1380)
-        self.assertEqual(agent.parse_hhmm_minutes("7:05", 0), 425)
-        self.assertEqual(agent.parse_hhmm_minutes("24:00", 123), 123)
-        self.assertEqual(agent.parse_hhmm_minutes("bad", 123), 123)
-        self.assertEqual(agent.parse_hhmm_minutes(None, 123), 123)
-        self.assertEqual(agent.fmt_hhmm(1380), "23:00")
-        self.assertEqual(agent.fmt_hhmm(420), "07:00")
-        self.assertEqual(agent.fmt_hhmm(1440), "00:00")
+        self.assertEqual(utils.parse_hhmm_minutes("23:00", 0), 1380)
+        self.assertEqual(utils.parse_hhmm_minutes("7:05", 0), 425)
+        self.assertEqual(utils.parse_hhmm_minutes("24:00", 123), 123)
+        self.assertEqual(utils.parse_hhmm_minutes("bad", 123), 123)
+        self.assertEqual(utils.parse_hhmm_minutes(None, 123), 123)
+        self.assertEqual(utils.fmt_hhmm(1380), "23:00")
+        self.assertEqual(utils.fmt_hhmm(420), "07:00")
+        self.assertEqual(utils.fmt_hhmm(1440), "00:00")
 
     def test_is_night_tariff_time_crossing_midnight_and_same_day(self):
-        self.assertTrue(agent.is_night_tariff_time(dt("2026-12-24T23:00:00"), NS, NE))
-        self.assertTrue(agent.is_night_tariff_time(dt("2026-12-24T23:59:59"), NS, NE))
-        self.assertTrue(agent.is_night_tariff_time(dt("2026-12-25T00:00:00"), NS, NE))
-        self.assertTrue(agent.is_night_tariff_time(dt("2026-12-25T06:59:59"), NS, NE))
-        self.assertFalse(agent.is_night_tariff_time(dt("2026-12-25T07:00:00"), NS, NE))
-        self.assertFalse(agent.is_night_tariff_time(dt("2026-12-24T22:59:59"), NS, NE))
-        self.assertFalse(agent.is_night_tariff_time(dt("2026-12-24T12:00:00"), NS, NE))
+        self.assertTrue(tariff.is_night_tariff_time(dt("2026-12-24T23:00:00"), NS, NE))
+        self.assertTrue(tariff.is_night_tariff_time(dt("2026-12-24T23:59:59"), NS, NE))
+        self.assertTrue(tariff.is_night_tariff_time(dt("2026-12-25T00:00:00"), NS, NE))
+        self.assertTrue(tariff.is_night_tariff_time(dt("2026-12-25T06:59:59"), NS, NE))
+        self.assertFalse(tariff.is_night_tariff_time(dt("2026-12-25T07:00:00"), NS, NE))
+        self.assertFalse(tariff.is_night_tariff_time(dt("2026-12-24T22:59:59"), NS, NE))
+        self.assertFalse(tariff.is_night_tariff_time(dt("2026-12-24T12:00:00"), NS, NE))
         # Нічне вікно в межах однієї доби (напр. 02:00–05:00).
-        self.assertTrue(agent.is_night_tariff_time(dt("2026-12-24T02:00:00"), 120, 300))
-        self.assertFalse(agent.is_night_tariff_time(dt("2026-12-24T05:00:00"), 120, 300))
-        self.assertFalse(agent.is_night_tariff_time(dt("2026-12-24T23:30:00"), 120, 300))
+        self.assertTrue(tariff.is_night_tariff_time(dt("2026-12-24T02:00:00"), 120, 300))
+        self.assertFalse(tariff.is_night_tariff_time(dt("2026-12-24T05:00:00"), 120, 300))
+        self.assertFalse(tariff.is_night_tariff_time(dt("2026-12-24T23:30:00"), 120, 300))
         # Порожнє вікно — усе день.
-        self.assertFalse(agent.is_night_tariff_time(dt("2026-12-24T02:00:00"), 300, 300))
+        self.assertFalse(tariff.is_night_tariff_time(dt("2026-12-24T02:00:00"), 300, 300))
 
     def test_split_interval_tariff_seconds_boundaries(self):
-        d, n = agent.split_interval_tariff_seconds(
+        d, n = tariff.split_interval_tariff_seconds(
             dt("2026-12-24T22:57:00"), dt("2026-12-24T23:03:00"), NS, NE
         )
         self.assertAlmostEqual(d, 180.0)
         self.assertAlmostEqual(n, 180.0)
 
-        d, n = agent.split_interval_tariff_seconds(
+        d, n = tariff.split_interval_tariff_seconds(
             dt("2026-12-24T23:57:00"), dt("2026-12-25T00:03:00"), NS, NE
         )
         self.assertEqual(d, 0.0)
         self.assertAlmostEqual(n, 360.0)
 
-        d, n = agent.split_interval_tariff_seconds(
+        d, n = tariff.split_interval_tariff_seconds(
             dt("2026-12-25T06:57:00"), dt("2026-12-25T07:03:00"), NS, NE
         )
         self.assertAlmostEqual(d, 180.0)
         self.assertAlmostEqual(n, 180.0)
 
-        d, n = agent.split_interval_tariff_seconds(
+        d, n = tariff.split_interval_tariff_seconds(
             dt("2026-12-24T21:00:00"), dt("2026-12-24T22:00:00"), NS, NE
         )
         self.assertEqual(d, 3600.0)
         self.assertEqual(n, 0.0)
 
         self.assertEqual(
-            agent.split_interval_tariff_seconds(
+            tariff.split_interval_tariff_seconds(
                 dt("2026-12-24T10:00:00"), dt("2026-12-24T10:00:00"), NS, NE
             ),
             (0.0, 0.0),
         )
 
     def test_split_interval_same_day_night_window(self):
-        d, n = agent.split_interval_tariff_seconds(
+        d, n = tariff.split_interval_tariff_seconds(
             dt("2026-12-24T01:50:00"), dt("2026-12-24T02:10:00"), 120, 300
         )
         self.assertAlmostEqual(d, 600.0)
@@ -137,7 +137,7 @@ class TariffSplitTests(unittest.TestCase):
             (dt("2026-12-24T23:50:00"), 15.0),  # 1.5 ніч
             (dt("2026-12-25T00:10:00"), 15.0),  # поза вікном дня 24.12
         ]
-        split = agent.compute_tariff_split_from_samples(
+        split = tariff.compute_tariff_split_from_samples(
             samples, dt("2026-12-24T00:00:00"), dt("2026-12-25T00:00:00")
         )
         self.assertAlmostEqual(split["day_kwh"], 1.0, places=2)
@@ -151,7 +151,7 @@ class TariffSplitTests(unittest.TestCase):
             (dt("2026-12-24T22:55:00"), 10.0),
             (dt("2026-12-24T23:05:00"), 10.2),  # 0.2 навпіл: 0.1 день / 0.1 ніч
         ]
-        split = agent.compute_tariff_split_from_samples(
+        split = tariff.compute_tariff_split_from_samples(
             samples, dt("2026-12-24T00:00:00"), dt("2026-12-25T00:00:00")
         )
         self.assertAlmostEqual(split["day_kwh"], 0.1, places=2)
@@ -161,7 +161,7 @@ class TariffSplitTests(unittest.TestCase):
             (dt("2026-12-25T06:55:00"), 10.0),
             (dt("2026-12-25T07:05:00"), 10.4),  # 0.4 навпіл: 0.2 день / 0.2 ніч
         ]
-        split = agent.compute_tariff_split_from_samples(
+        split = tariff.compute_tariff_split_from_samples(
             samples, dt("2026-12-25T00:00:00"), dt("2026-12-26T00:00:00")
         )
         self.assertAlmostEqual(split["day_kwh"], 0.2, places=2)
@@ -174,7 +174,7 @@ class TariffSplitTests(unittest.TestCase):
             (dt("2026-12-24T23:30:00"), 10.4),  # 0.2 у вікні
             (dt("2026-12-24T23:50:00"), 10.4),
         ]
-        split = agent.compute_tariff_split_from_samples(
+        split = tariff.compute_tariff_split_from_samples(
             samples, dt("2026-12-24T23:00:00"), dt("2026-12-24T23:30:00")
         )
         # Перший інтервал: 0.2 * (5/15) = 0.0667, другий: 0.2 → разом 0.2667
@@ -187,7 +187,7 @@ class TariffSplitTests(unittest.TestCase):
             (dt("2026-12-24T10:05:00"), 0.0),     # хибний нуль
             (dt("2026-12-24T10:10:00"), 100.1),   # повернення → 0.1 за 10 хв
         ]
-        split = agent.compute_tariff_split_from_samples(
+        split = tariff.compute_tariff_split_from_samples(
             samples, dt("2026-12-24T00:00:00"), dt("2026-12-25T00:00:00")
         )
         self.assertAlmostEqual(split["day_kwh"], 0.1, places=2)
@@ -201,7 +201,7 @@ class TariffSplitTests(unittest.TestCase):
             (dt("2026-12-24T10:10:00"), 0.1),  # друге падіння нижче anchor → reset
             (dt("2026-12-24T10:15:00"), 0.2),
         ]
-        split = agent.compute_tariff_split_from_samples(
+        split = tariff.compute_tariff_split_from_samples(
             samples, dt("2026-12-24T00:00:00"), dt("2026-12-25T00:00:00")
         )
         self.assertAlmostEqual(split["day_kwh"], 0.2, places=2)
@@ -217,7 +217,7 @@ class TariffSplitTests(unittest.TestCase):
             (dt("2026-12-24T10:15:00"), 100.2),  # стрибок 100 кВт·год за 5 хв
             (dt("2026-12-24T10:20:00"), 100.3),
         ]
-        split = agent.compute_tariff_split_from_samples(
+        split = tariff.compute_tariff_split_from_samples(
             samples, dt("2026-12-24T00:00:00"), dt("2026-12-25T00:00:00")
         )
         self.assertAlmostEqual(split["day_kwh"], 0.1, places=2)
@@ -229,12 +229,12 @@ class TariffSplitTests(unittest.TestCase):
             (dt("2026-12-24T10:00:00"), 10.0),
             (dt("2026-12-24T10:05:00"), 10.2),
         ]
-        split = agent.compute_tariff_split_from_samples(
+        split = tariff.compute_tariff_split_from_samples(
             samples, dt("2026-12-24T00:00:00"), dt("2026-12-25T00:00:00")
         )
         self.assertAlmostEqual(split["day_kwh"], 0.2, places=2)
         self.assertEqual(split["intervals"], 1)
-        empty = agent.compute_tariff_split_from_samples(
+        empty = tariff.compute_tariff_split_from_samples(
             [], dt("2026-12-24T00:00:00"), dt("2026-12-25T00:00:00")
         )
         self.assertEqual(empty["intervals"], 0)
@@ -253,7 +253,7 @@ class TariffSplitTests(unittest.TestCase):
                 ]) + "\n",
                 encoding="utf-8",
             )
-            samples = agent.load_tariff_history_samples(path)
+            samples = tariff.load_tariff_history_samples(path)
         self.assertEqual(
             samples,
             [
@@ -269,11 +269,11 @@ class TariffSplitTests(unittest.TestCase):
             (dt("2026-12-24T22:50:00"), 10.4),
             (dt("2026-12-24T23:50:00"), 10.4),
         ]
-        day = agent.compute_day_tariff_kwh("2026-12-24", samples=samples)
+        day = tariff.compute_day_tariff_kwh("2026-12-24", samples=samples)
         self.assertAlmostEqual(day["day_kwh"], 0.4, places=2)
         self.assertEqual(day["night_kwh"], 0.0)
-        self.assertIsNone(agent.compute_day_tariff_kwh("bad-date", samples=samples))
-        self.assertIsNone(agent.compute_day_tariff_kwh("2026-12-20", samples=samples))
+        self.assertIsNone(tariff.compute_day_tariff_kwh("bad-date", samples=samples))
+        self.assertIsNone(tariff.compute_day_tariff_kwh("2026-12-20", samples=samples))
 
 
 class TariffSummaryTests(unittest.TestCase):
@@ -293,13 +293,13 @@ class TariffSummaryTests(unittest.TestCase):
 
     def test_tariff_cost_fields(self):
         with tariff_defaults():
-            cost = agent.tariff_cost_fields(10.0, 5.0)
+            cost = tariff.tariff_cost_fields(10.0, 5.0)
             self.assertEqual(cost["day_cost"], 43.2)
             self.assertEqual(cost["night_cost"], 10.8)
             self.assertEqual(cost["total_cost"], 54.0)
             self.assertEqual(cost["currency"], "грн")
         with tariff_defaults(TARIFF_DAY_RATE=None):
-            self.assertEqual(agent.tariff_cost_fields(10.0, 5.0), {})
+            self.assertEqual(tariff.tariff_cost_fields(10.0, 5.0), {})
 
     def test_build_summary_today_and_month_with_archive_fallback(self):
         now = dt("2026-12-25T12:00:00+02:00")
@@ -313,7 +313,7 @@ class TariffSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = self._make_history(tmp)
             with tariff_defaults():
-                summary = agent.build_tariff_summary(
+                summary = tariff.build_tariff_summary(
                     now, archive=archive, metrics={"gridConsumption": 62.3}, history_path=hist
                 )
         self.assertEqual(summary["night_start"], "23:00")
@@ -344,11 +344,11 @@ class TariffSummaryTests(unittest.TestCase):
     def test_build_summary_disabled_and_without_data(self):
         now = dt("2026-12-25T12:00:00+02:00")
         with tariff_defaults(TARIFF_ENABLED=False):
-            self.assertIsNone(agent.build_tariff_summary(now, archive={"days": {}}))
+            self.assertIsNone(tariff.build_tariff_summary(now, archive={"days": {}}))
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "empty.jsonl"
             with tariff_defaults():
-                summary = agent.build_tariff_summary(now, archive={"days": {}}, history_path=hist)
+                summary = tariff.build_tariff_summary(now, archive={"days": {}}, history_path=hist)
         self.assertFalse(summary["today"]["has_data"])
         self.assertFalse(summary["month"]["has_data"])
         self.assertIsNone(summary["today"]["day_kwh"])
@@ -359,10 +359,10 @@ class TariffSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = self._make_history(tmp)
             with tariff_defaults():
-                summary = agent.build_tariff_summary(
+                summary = tariff.build_tariff_summary(
                     now, archive={"days": {}}, metrics={"gridConsumption": 62.3}, history_path=hist
                 )
-            text = agent.format_tariff_summary_block(summary)
+            text = tariff.format_tariff_summary_block(summary)
             self.assertIn("ніч 23:00–07:00", text)
             self.assertIn("оцінка за лічильником інвертора", text)
             self.assertIn("• Сьогодні (25.12): день 0.90 + ніч 0.40 = 1.30 кВт·год; 4.75 грн (день 3.89, ніч 0.86)", text)
@@ -370,16 +370,16 @@ class TariffSummaryTests(unittest.TestCase):
             self.assertIn("• Тариф: день 4.32 грн/кВт·год, ніч 2.16 грн/кВт·год", text)
 
             with tariff_defaults(TARIFF_DAY_RATE=None, TARIFF_NIGHT_RATE=None):
-                summary_no_rates = agent.build_tariff_summary(
+                summary_no_rates = tariff.build_tariff_summary(
                     now, archive={"days": {}}, metrics={"gridConsumption": 62.3}, history_path=hist
                 )
-            text_no_rates = agent.format_tariff_summary_block(summary_no_rates)
+            text_no_rates = tariff.format_tariff_summary_block(summary_no_rates)
             self.assertNotIn("грн (день", text_no_rates)
             self.assertIn("• Тариф: не задано — показано лише кВт·год", text_no_rates)
 
-        self.assertEqual(agent.format_tariff_summary_block(None), "")
-        self.assertEqual(agent.format_tariff_summary_block({"enabled": False}), "")
-        empty_text = agent.format_tariff_summary_block({
+        self.assertEqual(tariff.format_tariff_summary_block(None), "")
+        self.assertEqual(tariff.format_tariff_summary_block({"enabled": False}), "")
+        empty_text = tariff.format_tariff_summary_block({
             "enabled": True,
             "night_start": "23:00",
             "night_end": "07:00",
@@ -404,7 +404,7 @@ class TariffSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = self._make_history(tmp)
             with tariff_defaults():
-                changed = agent.backfill_archive_tariffs(archive, now, path=hist)
+                changed = tariff.backfill_archive_tariffs(archive, now, path=hist)
         self.assertEqual(changed, 1)
         # Існуючий tariff_kwh не перезаписується.
         self.assertEqual(archive["days"]["2026-12-23"]["tariff_kwh"], {"day_kwh": 8.0, "night_kwh": 9.0})
@@ -428,7 +428,7 @@ class TariffSummaryTests(unittest.TestCase):
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
             with tariff_defaults(), mock.patch.object(config, "HISTORY_FILE", hist):
-                records = agent.finalize_stale_daily_archive(archive, now, state)
+                records = daily_mod.finalize_stale_daily_archive(archive, now, state)
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["tariff_kwh"], {"day_kwh": 0.3, "night_kwh": 0.0})
 
@@ -448,7 +448,7 @@ class TariffSummaryTests(unittest.TestCase):
                 },
             },
         }
-        agg = agent.aggregate_archive_days(
+        agg = digests.aggregate_archive_days(
             archive, datetime.date(2026, 12, 21), datetime.date(2026, 12, 22)
         )
         self.assertEqual(agg["tariff"], {
@@ -456,7 +456,7 @@ class TariffSummaryTests(unittest.TestCase):
         })
         now = dt("2026-12-28T09:00:00+02:00")
         with tariff_defaults():
-            text = agent.build_weekly_digest(archive, now)
+            text = digests.build_weekly_digest(archive, now)
         self.assertIn("• З мережі за зонами: день 3.0, ніч 1.5 кВт·год (вартість 16.20 грн)", text)
 
     def test_snapshot_context_and_prompt_include_tariff_summary(self):
@@ -464,7 +464,7 @@ class TariffSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = self._make_history(tmp)
             with tariff_defaults(), mock.patch.object(config, "HISTORY_FILE", hist):
-                ctx = agent.build_snapshot_context(
+                ctx = reporting.build_snapshot_context(
                     "2026-12-25 12:00:00",
                     "modbus",
                     {"SoC": 98, "gridConsumption": 62.3},
@@ -477,7 +477,7 @@ class TariffSummaryTests(unittest.TestCase):
                 )
         self.assertIsNotNone(ctx["tariff_summary"])
         self.assertAlmostEqual(ctx["tariff_summary"]["today"]["total_kwh"], 1.3, places=2)
-        prompt = agent.make_daily_prompt(ctx)
+        prompt = reporting.make_daily_prompt(ctx)
         self.assertIn("tariff_summary", prompt)
         self.assertIn("не перераховуй", prompt)
 

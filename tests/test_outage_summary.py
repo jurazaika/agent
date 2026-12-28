@@ -10,8 +10,8 @@ AGENT_DIR = Path(__file__).resolve().parents[1]
 if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
-import agent  # noqa: E402
-from foxagent import config  # noqa: E402
+
+from foxagent import config, history, outages, reporting  # noqa: E402
 
 TZ = datetime.timezone(datetime.timedelta(hours=2))
 NOW = datetime.datetime(2026, 12, 24, 12, 0, tzinfo=TZ)
@@ -50,7 +50,7 @@ class OutageSummaryTests(unittest.TestCase):
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
             with mock.patch.object(config, "HISTORY_FILE", hist):
-                summary = agent.compute_history_outages(NOW, hours=24)
+                summary = outages.compute_history_outages(NOW, hours=24)
 
         self.assertEqual(summary["outage_count"], 2)
         self.assertEqual(summary["samples"], 8)
@@ -87,7 +87,7 @@ class OutageSummaryTests(unittest.TestCase):
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
             with mock.patch.object(config, "HISTORY_FILE", hist):
-                summary = agent.compute_history_outages(NOW, hours=24, outage_state=state)
+                summary = outages.compute_history_outages(NOW, hours=24, outage_state=state)
 
         self.assertEqual(summary["outage_count"], 1)
         self.assertTrue(summary["has_ongoing_outage"])
@@ -105,7 +105,7 @@ class OutageSummaryTests(unittest.TestCase):
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
             with mock.patch.object(config, "HISTORY_FILE", hist):
-                summary = agent.compute_history_outages(NOW, hours=24, outage_state=state)
+                summary = outages.compute_history_outages(NOW, hours=24, outage_state=state)
 
         self.assertEqual(summary["outage_count"], 1)
         item = summary["outages"][0]
@@ -125,7 +125,7 @@ class OutageSummaryTests(unittest.TestCase):
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
             with mock.patch.object(config, "HISTORY_FILE", hist):
-                summary = agent.compute_history_outages(NOW, hours=24)
+                summary = outages.compute_history_outages(NOW, hours=24)
 
         self.assertEqual(summary["outage_count"], 0)
         self.assertEqual(summary["outages"], [])
@@ -142,7 +142,7 @@ class OutageSummaryTests(unittest.TestCase):
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
             with mock.patch.object(config, "HISTORY_FILE", hist):
-                summary = agent.compute_history_outages(NOW, hours=24)
+                summary = outages.compute_history_outages(NOW, hours=24)
 
         self.assertEqual(summary["outage_count"], 1)
         item = summary["outages"][0]
@@ -166,16 +166,16 @@ class OutageSummaryTests(unittest.TestCase):
                 }
             ],
         }
-        text = agent.format_outage_summary_block(summary)
+        text = outages.format_outage_summary_block(summary)
         self.assertIn("Відключення мережі за останні 24 год:", text)
         self.assertIn("• 1. 24.12 11:25–триває — 35 хв (SoC 95%→94%, пік EPS 0.50 кВт)", text)
         self.assertIn("• Усього відключень: 1; сумарна тривалість: 35 хв", text)
 
-        empty = agent.format_outage_summary_block(
+        empty = outages.format_outage_summary_block(
             {"window_hours": 24, "outage_count": 0, "outages": []}
         )
         self.assertEqual(empty, "Відключення мережі за останні 24 год:\n• Не зафіксовано")
-        self.assertEqual(agent.format_outage_summary_block(None), "")
+        self.assertEqual(outages.format_outage_summary_block(None), "")
 
     def test_build_context_includes_outage_summary_and_prompts_use_it(self):
         rows = [
@@ -186,7 +186,7 @@ class OutageSummaryTests(unittest.TestCase):
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
             with mock.patch.object(config, "HISTORY_FILE", hist):
-                ctx = agent.build_snapshot_context(
+                ctx = reporting.build_snapshot_context(
                     "2026-12-24 12:00:00 EET+0200",
                     "modbus",
                     {"SoC": 98, "RVolt": 220.0, "loadsPower": 0.3},
@@ -200,8 +200,8 @@ class OutageSummaryTests(unittest.TestCase):
 
         self.assertEqual(ctx["outage_summary"]["outage_count"], 1)
         self.assertEqual(ctx["outage_summary"]["total_duration_text"], "12 хв")
-        daily = agent.make_daily_prompt(ctx)
-        alert = agent.make_alert_prompt(ctx)
+        daily = reporting.make_daily_prompt(ctx)
+        alert = reporting.make_alert_prompt(ctx)
         self.assertIn("outage_summary", daily)
         self.assertIn('"outage_count": 1', daily)
         self.assertIn('"total_duration_text": "12 хв"', daily)
@@ -213,13 +213,13 @@ class OutageSummaryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             hist = Path(tmp) / "history.jsonl"
             with mock.patch.object(config, "HISTORY_FILE", hist):
-                agent.append_history_sample(
+                history.append_history_sample(
                     NOW,
                     {"SoC": 95, "RVolt": 220.0, "gridLostFlag": True},
                     [],
                     "modbus",
                 )
-                agent.append_history_sample(
+                history.append_history_sample(
                     NOW + datetime.timedelta(minutes=5),
                     {"SoC": 95, "RVolt": 220.0},
                     [],

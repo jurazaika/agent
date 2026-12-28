@@ -47,13 +47,15 @@
 ## 4. Файли проєкту
 
 Локально (`<repo_dir>`):
-- `agent.py` — код агента (оновлюється першим, звідси деплой).
+- `agent.py` — тонка точка входу CLI (`from foxagent.cli import main`); уся логіка в пакеті `foxagent/`.
+- `foxagent/` — пакет модулів агента: `config.py` (шляхи/`.env`/налаштування), `constants.py`, `utils.py`, `foxcloud.py`, `modbus.py`, `telegram.py`, `llm.py`, `alerts.py`, `outages.py`, `tariff.py`, `state.py`, `daily.py`, `history.py`, `monthly_grid.py`, `digests.py`, `reporting.py`, `app.py` (`check_system()`), `cli.py` (`parse_args()`, `main()`). При деплої копіювати **весь каталог `foxagent/`**, а не лише `agent.py`.
 - `tests/test_monthly_grid.py` — тести місячного обліку (unittest).
 - `tests/test_alerts_outbox.py` — тести алертів, Telegram outbox, дедлайнів LLM, prune (unittest).
 - `tests/test_outage_summary.py` — тести детермінованого обліку відключень і контексту/промптів (unittest).
 - `tests/test_modbus_decode.py` — тести декодування регістрів P100-6-H (SoC/SOH/АКБ/EPS/навантаження/помилки) (unittest).
 - `tests/test_state_lock.py` — тести валідації/відновлення `state.json` і single-instance lock (unittest).
 - `tests/test_daily_archive.py` — тести архіву daily stats (JSONL), finalize, outage clipping та тижневих/місячних дайджестів (unittest).
+- `tests/test_dry_run.py` — тести dry-run режиму `check_system()` (unittest).
 - `tests/test_tariff.py` — тести двотарифного обліку (нічне вікно, розподіл приросту gridConsumption між зонами, false zero/скидання, вартість, зведення, архів/дайджести) (unittest).
 - `PROJECT_NOTES.md` — ці нотатки.
 - `.env`, `state.json`, `history.jsonl`, `agent.log` — локальні копії можуть відставати від VPS.
@@ -61,14 +63,15 @@
 - `agent.py.bak-*` — історичні бекапи перед попередніми правками.
 
 На VPS (`/opt/foxess-agent`):
-- `agent.py` — продакшн-код.
-- `.env` — секрети, права `600`.
+- `agent.py` — точка входу CLI.
+- `foxagent/` — весь пакет модулів (обов'язковий разом з `agent.py`; без нього запуск неможливий).
+- `.env` — секрети, права `600` (лежить поруч із `foxagent/`; `config.BASE_DIR` вказує на `/opt/foxess-agent`).
 - `state.json` — поточний стан (атомарний запис через `.tmp`), `state.json.bak` — попередній валідний стан для відновлення.
 - `history.jsonl` — телеметрія.
 - `daily_stats.jsonl` — архів завершених днів (JSONL, етап 5, частина 1).
 - `agent.log` — лог запусків (stdout/stderr systemd); ротація через `/etc/logrotate.d/foxess-agent`.
 - `agent.lock` — файл single-instance lock (PID останнього запуску).
-- `tests/test_monthly_grid.py`, `tests/test_alerts_outbox.py`, `tests/test_outage_summary.py`, `tests/test_modbus_decode.py`, `tests/test_state_lock.py`, `tests/test_daily_archive.py`, `tests/test_tariff.py` — тести на сервері.
+- `tests/test_monthly_grid.py`, `tests/test_alerts_outbox.py`, `tests/test_outage_summary.py`, `tests/test_modbus_decode.py`, `tests/test_state_lock.py`, `tests/test_daily_archive.py`, `tests/test_dry_run.py`, `tests/test_tariff.py` — тести на сервері (імпортують `foxagent.*` напряму).
 - `PROJECT_NOTES.md` — копія цих нотаток.
 - `agent.py.bak-*`, `state.json.bak-*` — старі/поточні бекапи. Старий `.env_bak` видалено на етапі 4 (частина 1).
 
@@ -425,7 +428,9 @@ rm -f tests/test_tariff.py daily_stats.jsonl.bak
 - [ВИКОНАНО, частина 1] Валідація/відновлення `state.json` (`state.json.bak`, атомарний запис, нормалізація типів), single-instance lock (`agent.lock`), logrotate для `agent.log`, власники файлів `<user>:<user>` і видалення застарілого `.env_bak`.
 - [ ] Dry-run режим (`--dry-run` без змін `state.json`, історії та Telegram); `--test-tg` вже безпечний (не змінює стан).
 - [ ] Cloud-конфіг все-або-нічого: часткові помилки API не мають оновлювати/стирати кеш налаштувань і генерувати diff-події.
-- [ ] Modularization: розбити `agent.py` на модулі за потреби; конфіг-валідація; прибрати хардкод лімітів/ємності/fallback SN у код (винести в `.env` з дефолтами).
+- [ВИКОНАНО] Modularization: `agent.py` розбито на пакет `foxagent/` (18 модулів), `agent.py` — тонка точка входу; тести переведено на прямі імпорти з `foxagent.*` (див. розділ 10).
+- [ ] Декомпозиція `check_system()` у `foxagent/app.py` на окремі етапи (телеметрія, cloud-конфіг, архів/daily, алерти, daily LLM, Telegram outbox) з тестами — окремим наступним кроком після модуляризації.
+- [ ] Конфіг-валідація; прибрати хардкод лімітів/ємності/fallback SN у код (винести в `.env` з дефолтами).
 - [ ] Автотести розширювати на кожен етап.
 - [ ] Follow-up після аудиту регістрів: перевірити `pvPower` (`39118..39119`) вдень із PV, вирішити щодо `48000` у контексті LLM, перевірити `49203` (work mode) і sign `39237` під час активного заряду/розряду, подивитися добовий звіт 21:00.
 
@@ -438,7 +443,7 @@ ssh -i "$env:USERPROFILE\.ssh\<SSH_KEY>" -o IdentitiesOnly=yes <user>@<VPS_IP>
 
 Локальні тести:
 ```powershell
-python -m unittest discover -s <repo_dir>\tests -v
+python -m unittest discover -s <repo_dir>\tests -p "test_*.py" -v
 ```
 
 Тести на VPS:
@@ -459,33 +464,53 @@ print(s.get('last_alerts'))
 PY
 ```
 
-Атомарний деплой `agent.py`:
+Деплой `foxagent/` разом з `agent.py` (копіювати **весь каталог `foxagent/`**, а не лише `agent.py`; для тестів на VPS — також `tests/`):
 ```bash
-# з Windows:
+# з Windows (спочатку прибрати старі staging-каталоги на VPS):
+ssh -i "$env:USERPROFILE\.ssh\<SSH_KEY>" <user>@<VPS_IP> "cd /opt/foxess-agent && rm -rf foxagent.new tests.new"
+scp -i "$env:USERPROFILE\.ssh\<SSH_KEY>" -r <repo_dir>\foxagent <user>@<VPS_IP>:/opt/foxess-agent/foxagent.new
+scp -i "$env:USERPROFILE\.ssh\<SSH_KEY>" -r <repo_dir>\tests <user>@<VPS_IP>:/opt/foxess-agent/tests.new
 scp -i "$env:USERPROFILE\.ssh\<SSH_KEY>" <repo_dir>\agent.py <user>@<VPS_IP>:/opt/foxess-agent/agent.py.new
-# на VPS після перевірки синтаксису/тестів:
+
+# на VPS: атомарно підмінити пакет/тести/entrypoint і перевірити тестами
 cd /opt/foxess-agent
+rm -rf foxagent.old tests.old
+mv foxagent foxagent.old
+mv foxagent.new foxagent
+mv tests tests.old
+mv tests.new tests
 mv -f agent.py.new agent.py
 chmod 644 agent.py
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p "test_*.py"
+
+# якщо тести не пройшли — відкат:
+# rm -rf foxagent tests && mv foxagent.old foxagent && mv tests.old tests
+# після успішного прогону:
+rm -rf foxagent.old tests.old
 ```
+
+Примітка: `.env`, `state.json`, `history.jsonl`, `daily_stats.jsonl`, `agent.log` лежать у корені `/opt/foxess-agent` і при заміні `foxagent/` не зачіпаються. `foxagent/config.py` визначає `BASE_DIR = Path(__file__).resolve().parent.parent`, тому шляхи залишаються правильними.
 
 ## 9. Важливі особливості коду (орієнтири)
 
-- `check_system()` — основний цикл одного запуску: telemetry → config → daily stats → monthly grid → outage → history → save_state → alerts/change outbox → save_state → daily LLM → flush_telegram_outbox → save_state.
-- `update_monthly_grid()` — місячний лічильник (етап 1, захищений pending reset).
+Код розбито на пакет `foxagent/`; `agent.py` лише викликає `foxagent.cli.main()`. Нижче — орієнтири з прив'язкою до модулів.
+
+- `foxagent/app.py: check_system()` — основний цикл одного запуску: telemetry → config → daily stats → monthly grid → outage → history → save_state → alerts/change outbox → save_state → daily LLM → flush_telegram_outbox → save_state. Поки що монолітний; наступний крок — декомпозиція на етапи.
+- `foxagent/cli.py: main()`, `parse_args()` — CLI, lock, `--test-tg`, `--analyze`, `--force-cloud`, `--no-tg`, `--dry-run`, виклик `check_system()`, звільнення lock у `finally`.
+- `foxagent/monthly_grid.py: update_monthly_grid()` — місячний лічильник (етап 1, захищений pending reset).
 - `seed_monthly_grid_from_history()` — відновлення місячного обліку з `history.jsonl` (seed).
-- `update_daily_stats()`, `counter_delta()` — денна статистика (окремо, можливий аналогічний false-zero ризик у `start_counters`/`last_counters` — мати на увазі).
-- `evaluate_grid_outage()` — детекція відключень/відновлення мережі; оновлює state/події/outbox без залежності від Telegram.
-- `compute_history_outages()` — детермінований облік відключень із `history.jsonl` (вікно 24 год для daily, 2 год для alert); `format_outage_summary_block()` — готовий текстовий блок для Telegram.
-- Двотарифний облік: `split_interval_tariff_seconds()`, `load_tariff_history_samples()`, `compute_tariff_split_from_samples()` (захист від false zero/скидання/стрибків), `compute_day_tariff_kwh()`, `backfill_archive_tariffs()`, `tariff_cost_fields()`, `build_tariff_summary()`, `format_tariff_summary_block()`; `tariff_kwh` у записах `daily_stats.jsonl`; `tariff_summary` у `build_snapshot_context()`; блок у добовому звіті та рядок «З мережі за зонами» в дайджестах. Тарифи/вікно: `TARIFF_*` у `.env` (дефолти: 23:00–07:00, без тарифів — лише кВт·год).
-- `make_alert()`, `normalize_alert()`, `diff_alerts()`, `unique_alerts()` — структуровані алерти (ID + severity) і дедуплікація.
-- `send_telegram_once()`, `send_telegram()` — транспорт Telegram; `enqueue_telegram()`, `flush_telegram_outbox()` — надійна черга з backoff/історією.
-- `call_gemini_chain()`, `llm_call_deadline()`, `is_fast_gemini_model()`, `should_generate_daily_report()` — ланцюжок моделей Gemini з дедлайнами, резервом часу для lite-fallback, загальний бюджет часу запуску і троттл добового звіту (5 хв).
-- `decode_modbus_metrics()`, `decode_p100_faults()` — декодування holding-регістрів P100-6-H (H3-SMART/EVO, протокол V1.05.04), включно з тривогами `39067..39069` і маскуванням Grid Lost; `read_modbus_telemetry()` — читання блоків і виклик декодера.
-- `build_snapshot_context()` — контекст для LLM/звіту (включно з `outage_summary`); `format_grid_summary_block()` — блок місячного Grid у повідомленні; `make_daily_prompt()`/`make_alert_prompt()` — промпти етапу 3.
-- `prune_history()` — щоденне очищення історії (не залежить від LLM/Telegram).
-- `load_state()`, `save_state()`, `_normalize_state()`, `_read_state_file()`, `_atomic_write_text()` — стан: атомарний запис через `.tmp`, `state.json.bak` з попереднім валідним станом, відновлення з `.bak` при пошкодженому JSON, нормалізація типів/legacy-алертів.
-- `acquire_instance_lock()`, `release_instance_lock()` — single-instance lock (`agent.lock`: `fcntl.flock` на Linux, `msvcrt.locking` на Windows), використовується в `main()`.
+- `foxagent/daily.py: update_daily_stats()`, `counter_delta()` — денна статистика й архів `daily_stats.jsonl` (окремо, можливий аналогічний false-zero ризик у `start_counters`/`last_counters` — мати на увазі).
+- `foxagent/outages.py: evaluate_grid_outage()` — детекція відключень/відновлення мережі; оновлює state/події/outbox без залежності від Telegram.
+- `foxagent/outages.py: compute_history_outages()` — детермінований облік відключень із `history.jsonl` (вікно 24 год для daily, 2 год для alert); `format_outage_summary_block()` — готовий текстовий блок для Telegram.
+- `foxagent/tariff.py` — двотарифний облік: `split_interval_tariff_seconds()`, `load_tariff_history_samples()`, `compute_tariff_split_from_samples()` (захист від false zero/скидання/стрибків), `compute_day_tariff_kwh()`, `backfill_archive_tariffs()`, `tariff_cost_fields()`, `build_tariff_summary()`, `format_tariff_summary_block()`; `tariff_kwh` у записах `daily_stats.jsonl`; `tariff_summary` у `build_snapshot_context()`; блок у добовому звіті та рядок «З мережі за зонами» в дайджестах. Тарифи/вікно: `TARIFF_*` у `.env` (дефолти: 23:00–07:00, без тарифів — лише кВт·год).
+- `foxagent/alerts.py: make_alert()`, `normalize_alert()`, `diff_alerts()`, `unique_alerts()` — структуровані алерти (ID + severity) і дедуплікація.
+- `foxagent/telegram.py: send_telegram_once()`, `send_telegram()` — транспорт Telegram; `enqueue_telegram()`, `flush_telegram_outbox()` — надійна черга з backoff/історією.
+- `foxagent/llm.py: call_gemini_chain()`, `llm_call_deadline()`, `is_fast_gemini_model()`; `foxagent/reporting.py: should_generate_daily_report()` — ланцюжок моделей Gemini з дедлайнами, резервом часу для lite-fallback, загальний бюджет часу запуску і троттл добового звіту (5 хв).
+- `foxagent/modbus.py: decode_modbus_metrics()`, `decode_p100_faults()` — декодування holding-регістрів P100-6-H (H3-SMART/EVO, протокол V1.05.04), включно з тривогами `39067..39069` і маскуванням Grid Lost; `read_modbus_telemetry()` — читання блоків і виклик декодера.
+- `foxagent/reporting.py: build_snapshot_context()` — контекст для LLM/звіту (включно з `outage_summary`); `make_daily_prompt()`/`make_alert_prompt()` — промпти етапу 3; `foxagent/monthly_grid.py: format_grid_summary_block()` — блок місячного Grid у повідомленні.
+- `foxagent/history.py: prune_history()` — щоденне очищення історії (не залежить від LLM/Telegram).
+- `foxagent/state.py: load_state()`, `save_state()`, `_normalize_state()`, `_read_state_file()`; `foxagent/utils.py: atomic_write_text()` — стан: атомарний запис через `.tmp`, `state.json.bak` з попереднім валідним станом, відновлення з `.bak` при пошкодженому JSON, нормалізація типів/legacy-алертів.
+- `foxagent/state.py: acquire_instance_lock()`, `release_instance_lock()` — single-instance lock (`agent.lock`: `fcntl.flock` на Linux, `msvcrt.locking` на Windows), використовується в `foxagent/cli.py: main()`.
 - `/etc/logrotate.d/foxess-agent` — ротація `agent.log` (weekly, rotate 8, maxsize 10M, compress/delaycompress, su <user> <user>, create 0644 <user> <user>).
 - `/var/backups/foxess-agent/` — повні знімки сервера для відкату.
 
@@ -566,3 +591,12 @@ chmod 644 agent.py
 - Контекст збирає історію, відключення, тариф, місячний Grid і денний архів; залежності — `history`, `outages`, `tariff`, `monthly_grid`, `daily`.
 - Тести: 113 OK.
 - Коміт: `refactor: extract reporting context module`.
+
+### Крок 12 — застосунок, CLI і тонкий `agent.py` (2026-12-28)
+- `foxagent/app.py` — `check_system()` перенесено з `agent.py`; внутрішні виклики переведено на модульні (`alerts_mod`, `state_mod`, `daily`, `history`, `foxcloud`, `modbus`, `telegram`, `llm`, ...), локальні змінні `state`/`alerts` не конфліктують із модулями. Логіка звірена AST-порівнянням зі старою версією: єдина відмінність — `_atomic_write_text` → `utils.atomic_write_text` (той самий об'єкт).
+- `foxagent/cli.py` — `parse_args()` і `main()`: lock, `--test-tg`, виклик `app.check_system()`, звільнення lock у `finally`.
+- `agent.py` — тонка точка входу (6 рядків): `from foxagent.cli import main` і `if __name__ == "__main__": main()`.
+- Тести переведено з `import agent` на прямі імпорти з `foxagent.*`; патчі таргетять модулі-власники (`foxagent.state`, `foxagent.modbus`, `foxagent.daily`, `foxagent.telegram`, `foxagent.app`, `foxagent.cli`, `foxagent.llm`); у `tests/test_alerts_outbox.py` додано `import time`.
+- Тести: 113 OK.
+- Коміт: `refactor: split app into package and make agent.py thin entrypoint`.
+- Далі окремим кроком: декомпозиція `check_system()` у `foxagent/app.py` на етапи з тестами (без зміни порядку викликів, `time.sleep` і повідомлень).

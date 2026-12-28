@@ -2,6 +2,7 @@ import datetime
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -10,8 +11,8 @@ AGENT_DIR = Path(__file__).resolve().parents[1]
 if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
-import agent  # noqa: E402
-from foxagent import config, llm, telegram  # noqa: E402
+
+from foxagent import alerts as alerts_mod, config, daily as daily_mod, history, llm, outages, reporting, state as state_mod, telegram  # noqa: E402
 
 TZ = datetime.timezone(datetime.timedelta(hours=2))
 NOW = datetime.datetime(2026, 12, 23, 18, 0, tzinfo=TZ)
@@ -20,7 +21,7 @@ EPOCH = NOW.timestamp()
 
 class AlertHelpersTests(unittest.TestCase):
     def test_make_alert_and_normalize_legacy_string(self):
-        a = agent.make_alert("grid.high_import", "Високий імпорт: 6 кВт", "critical")
+        a = alerts_mod.make_alert("grid.high_import", "Високий імпорт: 6 кВт", "critical")
         self.assertEqual(
             a,
             {
@@ -29,78 +30,78 @@ class AlertHelpersTests(unittest.TestCase):
                 "message": "Високий імпорт: 6 кВт",
             },
         )
-        self.assertEqual(agent.make_alert("x", "m", "unknown")["severity"], "warning")
+        self.assertEqual(alerts_mod.make_alert("x", "m", "unknown")["severity"], "warning")
 
-        legacy = agent.normalize_alert("Помилка API real/query: errno=1")
+        legacy = alerts_mod.normalize_alert("Помилка API real/query: errno=1")
         self.assertEqual(legacy["id"], "legacy.Помилка API real/query")
         self.assertEqual(legacy["severity"], "warning")
         self.assertEqual(legacy["message"], "Помилка API real/query: errno=1")
 
     def test_diff_alerts_uses_stable_id_and_severity(self):
         prev = [
-            agent.make_alert("grid.high_import", "6.0 кВт", "critical"),
-            agent.make_alert("battery.low_soc", "SoC 20%", "warning"),
+            alerts_mod.make_alert("grid.high_import", "6.0 кВт", "critical"),
+            alerts_mod.make_alert("battery.low_soc", "SoC 20%", "warning"),
         ]
         # Той самий ID+severity з іншим текстом — це не новий алерт.
         curr_same = [
-            agent.make_alert("grid.high_import", "6.2 кВт", "critical"),
-            agent.make_alert("battery.low_soc", "SoC 19%", "warning"),
+            alerts_mod.make_alert("grid.high_import", "6.2 кВт", "critical"),
+            alerts_mod.make_alert("battery.low_soc", "SoC 19%", "warning"),
         ]
-        alerts, new_alerts, changed = agent.diff_alerts(prev, curr_same)
+        alerts, new_alerts, changed = alerts_mod.diff_alerts(prev, curr_same)
         self.assertFalse(changed)
         self.assertEqual(new_alerts, [])
         self.assertEqual(alerts[0]["message"], "6.2 кВт")
 
         # Зміна severity — новий алерт для тієї ж проблеми.
         curr_escalated = [
-            agent.make_alert("grid.high_import", "6.2 кВт", "warning"),
-            agent.make_alert("battery.low_soc", "SoC 19%", "warning"),
+            alerts_mod.make_alert("grid.high_import", "6.2 кВт", "warning"),
+            alerts_mod.make_alert("battery.low_soc", "SoC 19%", "warning"),
         ]
-        _, new_alerts, changed = agent.diff_alerts(prev, curr_escalated)
+        _, new_alerts, changed = alerts_mod.diff_alerts(prev, curr_escalated)
         self.assertTrue(changed)
         self.assertEqual([a["id"] for a in new_alerts], ["grid.high_import"])
 
         # Зникнення одного з алертів — changed, але без нових алертів.
-        curr_partial = [agent.make_alert("battery.low_soc", "SoC 19%", "warning")]
-        _, new_alerts, changed = agent.diff_alerts(prev, curr_partial)
+        curr_partial = [alerts_mod.make_alert("battery.low_soc", "SoC 19%", "warning")]
+        _, new_alerts, changed = alerts_mod.diff_alerts(prev, curr_partial)
         self.assertTrue(changed)
         self.assertEqual(new_alerts, [])
 
     def test_unique_alerts_dedups_identical_signatures(self):
         alerts = [
-            agent.make_alert("a", "first", "warning"),
-            agent.make_alert("a", "second", "warning"),
-            agent.make_alert("a", "third", "critical"),
+            alerts_mod.make_alert("a", "first", "warning"),
+            alerts_mod.make_alert("a", "second", "warning"),
+            alerts_mod.make_alert("a", "third", "critical"),
         ]
-        out = agent.unique_alerts(alerts)
+        out = alerts_mod.unique_alerts(alerts)
         self.assertEqual(
             [(a["id"], a["severity"], a["message"]) for a in out],
             [("a", "warning", "first"), ("a", "critical", "third")],
         )
 
     def test_format_alert_line_has_severity_label(self):
-        line = agent.format_alert_line(agent.make_alert("x", "Текст", "critical"))
+        line = alerts_mod.format_alert_line(alerts_mod.make_alert("x", "Текст", "critical"))
         self.assertEqual(line, "[КРИТИЧНО] Текст")
 
     def test_update_daily_stats_with_structured_alerts(self):
-        old = agent.make_alert("battery.low_soc", "SoC 20%", "warning")
+        old = alerts_mod.make_alert("battery.low_soc", "SoC 20%", "warning")
         state = {"last_alerts": [old], "daily_stats": {}}
-        stats = agent.update_daily_stats(
+        stats = daily_mod.update_daily_stats(
             state,
             "2026-12-23",
             "18:00",
             {"SoC": 99},
-            [agent.make_alert("battery.low_soc", "SoC 19%", "warning")],
+            [alerts_mod.make_alert("battery.low_soc", "SoC 19%", "warning")],
             [],
         )
         self.assertEqual(stats["events"], [])
 
-        stats = agent.update_daily_stats(
+        stats = daily_mod.update_daily_stats(
             state,
             "2026-12-23",
             "18:01",
             {"SoC": 99},
-            [agent.make_alert("battery.low_soc", "SoC 19%", "critical")],
+            [alerts_mod.make_alert("battery.low_soc", "SoC 19%", "critical")],
             [],
         )
         self.assertEqual(len(stats["events"]), 1)
@@ -121,7 +122,7 @@ class AlertHelpersTests(unittest.TestCase):
                 }
             ],
         }
-        issues = agent.audit_scheduler_v3(sch)
+        issues = alerts_mod.audit_scheduler_v3(sch)
         by_id = {a["id"]: a for a in issues}
         self.assertIn("scheduler_v3.g1.workmode", by_id)
         self.assertEqual(by_id["scheduler_v3.g1.workmode"]["severity"], "critical")
@@ -136,7 +137,7 @@ class AlertHelpersTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with mock.patch.object(config, "STATE_FILE", state_file):
-                state = agent.load_state()
+                state = state_mod.load_state()
         self.assertEqual(state["last_alerts"][0]["id"], "legacy.Старий алерт")
         self.assertEqual(state["tg_outbox"], [])
         self.assertEqual(state["tg_sent_history"], [])
@@ -147,7 +148,7 @@ class AlertHelpersTests(unittest.TestCase):
 class TelegramOutboxTests(unittest.TestCase):
     def test_enqueue_dedup_and_truncate(self):
         state = {}
-        first = agent.enqueue_telegram(
+        first = telegram.enqueue_telegram(
             state, "Привіт", label="CHANGE", now=NOW, dedup_key="change:1"
         )
         self.assertIsNotNone(first)
@@ -155,13 +156,13 @@ class TelegramOutboxTests(unittest.TestCase):
         self.assertEqual(first["attempts"], 0)
         self.assertEqual(first["dedup_key"], "change:1")
 
-        duplicate = agent.enqueue_telegram(
+        duplicate = telegram.enqueue_telegram(
             state, "Інший текст", label="CHANGE", now=NOW, dedup_key="change:1"
         )
         self.assertIsNone(duplicate)
         self.assertEqual(len(state["tg_outbox"]), 1)
 
-        long_item = agent.enqueue_telegram(state, "x" * 5000, label="LLM", now=NOW)
+        long_item = telegram.enqueue_telegram(state, "x" * 5000, label="LLM", now=NOW)
         self.assertIsNotNone(long_item)
         self.assertLessEqual(len(long_item["text"]), 3930)
         self.assertTrue(long_item["text"].endswith("(обрізано)"))
@@ -169,18 +170,18 @@ class TelegramOutboxTests(unittest.TestCase):
     def test_enqueue_trims_oldest_when_queue_full(self):
         state = {}
         with mock.patch.object(config, "TG_OUTBOX_MAX_ITEMS", 2):
-            agent.enqueue_telegram(state, "one", label="A", now=NOW)
-            agent.enqueue_telegram(state, "two", label="A", now=NOW)
-            agent.enqueue_telegram(state, "three", label="A", now=NOW)
+            telegram.enqueue_telegram(state, "one", label="A", now=NOW)
+            telegram.enqueue_telegram(state, "two", label="A", now=NOW)
+            telegram.enqueue_telegram(state, "three", label="A", now=NOW)
         texts = [m["text"] for m in state["tg_outbox"]]
         self.assertEqual(texts, ["two", "three"])
 
     def test_flush_success_records_history(self):
         state = {}
-        agent.enqueue_telegram(state, "one", label="A", now=NOW)
-        agent.enqueue_telegram(state, "two", label="B", now=NOW)
+        telegram.enqueue_telegram(state, "one", label="A", now=NOW)
+        telegram.enqueue_telegram(state, "two", label="B", now=NOW)
         with mock.patch.object(telegram, "send_telegram_once", return_value=(True, None, False)) as send:
-            result = agent.flush_telegram_outbox(state, now=NOW)
+            result = telegram.flush_telegram_outbox(state, now=NOW)
         self.assertEqual(result, {"sent": 2, "failed": 0, "dropped": 0, "pending": 0})
         self.assertEqual(state["tg_outbox"], [])
         self.assertEqual(len(state["tg_sent_history"]), 2)
@@ -189,12 +190,12 @@ class TelegramOutboxTests(unittest.TestCase):
 
     def test_flush_failure_backoff_and_stops(self):
         state = {}
-        agent.enqueue_telegram(state, "one", label="A", now=NOW)
-        agent.enqueue_telegram(state, "two", label="B", now=NOW)
+        telegram.enqueue_telegram(state, "one", label="A", now=NOW)
+        telegram.enqueue_telegram(state, "two", label="B", now=NOW)
         with mock.patch.object(
             telegram, "send_telegram_once", return_value=(False, "timeout", False)
         ) as send:
-            result = agent.flush_telegram_outbox(state, now=NOW)
+            result = telegram.flush_telegram_outbox(state, now=NOW)
         self.assertEqual(result["failed"], 1)
         self.assertEqual(result["pending"], 2)
         self.assertEqual(send.call_count, 1)
@@ -204,46 +205,46 @@ class TelegramOutboxTests(unittest.TestCase):
 
         # Ще не настав час повтору — жодних мережевих спроб.
         with mock.patch.object(telegram, "send_telegram_once", return_value=(True, None, False)) as send:
-            result = agent.flush_telegram_outbox(state, now=NOW + datetime.timedelta(seconds=30))
+            result = telegram.flush_telegram_outbox(state, now=NOW + datetime.timedelta(seconds=30))
         self.assertEqual(send.call_count, 0)
         self.assertEqual(result["pending"], 2)
 
         # Після backoff — доставляє обидва повідомлення по порядку.
         with mock.patch.object(telegram, "send_telegram_once", return_value=(True, None, False)) as send:
-            result = agent.flush_telegram_outbox(state, now=NOW + datetime.timedelta(seconds=61))
+            result = telegram.flush_telegram_outbox(state, now=NOW + datetime.timedelta(seconds=61))
         self.assertEqual(result["sent"], 2)
         self.assertEqual(state["tg_outbox"], [])
         self.assertEqual(send.call_count, 2)
 
     def test_flush_permanent_error_drops_and_continues(self):
         state = {}
-        agent.enqueue_telegram(state, "bad", label="A", now=NOW)
-        agent.enqueue_telegram(state, "good", label="B", now=NOW)
+        telegram.enqueue_telegram(state, "bad", label="A", now=NOW)
+        telegram.enqueue_telegram(state, "good", label="B", now=NOW)
         with mock.patch.object(
             telegram,
             "send_telegram_once",
             side_effect=[(False, "HTTP 400: bad", True), (True, None, False)],
         ):
-            result = agent.flush_telegram_outbox(state, now=NOW)
+            result = telegram.flush_telegram_outbox(state, now=NOW)
         self.assertEqual(result, {"sent": 1, "failed": 0, "dropped": 1, "pending": 0})
         self.assertEqual(len(state["tg_sent_history"]), 1)
         self.assertEqual(state["tg_sent_history"][0]["label"], "B")
 
     def test_flush_allow_tg_false_leaves_queue_intact(self):
         state = {}
-        agent.enqueue_telegram(state, "one", label="A", now=NOW)
+        telegram.enqueue_telegram(state, "one", label="A", now=NOW)
         with mock.patch.object(telegram, "send_telegram_once") as send:
-            result = agent.flush_telegram_outbox(state, now=NOW, allow_tg=False)
+            result = telegram.flush_telegram_outbox(state, now=NOW, allow_tg=False)
         self.assertEqual(result["pending"], 1)
         self.assertEqual(send.call_count, 0)
         self.assertEqual(len(state["tg_outbox"]), 1)
 
     def test_flush_drops_expired_messages(self):
         state = {}
-        agent.enqueue_telegram(state, "old", label="A", now=NOW)
+        telegram.enqueue_telegram(state, "old", label="A", now=NOW)
         with mock.patch.object(config, "TG_OUTBOX_MAX_AGE_HOURS", 1):
             with mock.patch.object(telegram, "send_telegram_once") as send:
-                result = agent.flush_telegram_outbox(
+                result = telegram.flush_telegram_outbox(
                     state, now=NOW + datetime.timedelta(hours=2)
                 )
         self.assertEqual(send.call_count, 0)
@@ -252,17 +253,17 @@ class TelegramOutboxTests(unittest.TestCase):
 
     def test_flush_respects_max_items_per_run(self):
         state = {}
-        agent.enqueue_telegram(state, "one", label="A", now=NOW)
-        agent.enqueue_telegram(state, "two", label="B", now=NOW)
+        telegram.enqueue_telegram(state, "one", label="A", now=NOW)
+        telegram.enqueue_telegram(state, "two", label="B", now=NOW)
         with mock.patch.object(telegram, "send_telegram_once", return_value=(True, None, False)) as send:
-            result = agent.flush_telegram_outbox(state, now=NOW, max_items=1)
+            result = telegram.flush_telegram_outbox(state, now=NOW, max_items=1)
         self.assertEqual(result["sent"], 1)
         self.assertEqual(result["pending"], 1)
         self.assertEqual(send.call_count, 1)
 
     def test_enqueue_dedup_against_sent_history(self):
         state = {"tg_sent_history": [{"dedup_key": "daily_report.2026-12-23"}]}
-        item = agent.enqueue_telegram(
+        item = telegram.enqueue_telegram(
             state,
             "report",
             label="LLM",
@@ -275,7 +276,7 @@ class TelegramOutboxTests(unittest.TestCase):
     def test_enqueue_allow_tg_false_does_not_queue(self):
         state = {}
         with mock.patch("builtins.print") as printed:
-            item = agent.enqueue_telegram(
+            item = telegram.enqueue_telegram(
                 state, "тільки консоль", label="ALERT", now=NOW, allow_tg=False
             )
         self.assertIsNone(item)
@@ -295,7 +296,7 @@ class OutageDecouplingTests(unittest.TestCase):
             "batDischargePower": 0.5,
         }
         ts_display = "2026-12-23 18:00:00 EET+0200"
-        changed = agent.evaluate_grid_outage(
+        changed = outages.evaluate_grid_outage(
             NOW, ts_display, "18:00", down_metrics, state, stats
         )
         self.assertTrue(changed)
@@ -306,7 +307,7 @@ class OutageDecouplingTests(unittest.TestCase):
         self.assertTrue(any("[МЕРЕЖА] Відключення" in e for e in stats["events"]))
 
         # Повторний запуск під час того ж відключення не дублює повідомлення.
-        changed = agent.evaluate_grid_outage(
+        changed = outages.evaluate_grid_outage(
             NOW + datetime.timedelta(minutes=1),
             ts_display,
             "18:01",
@@ -324,7 +325,7 @@ class OutageDecouplingTests(unittest.TestCase):
             "loadsPower": 0.3,
             "batDischargePower": 0.0,
         }
-        changed = agent.evaluate_grid_outage(
+        changed = outages.evaluate_grid_outage(
             NOW + datetime.timedelta(minutes=10),
             ts_display,
             "18:10",
@@ -341,39 +342,39 @@ class OutageDecouplingTests(unittest.TestCase):
 
 class LlmDeadlineTests(unittest.TestCase):
     def test_llm_call_deadline_caps_and_exhausts_budget(self):
-        with mock.patch.object(agent.time, "monotonic", return_value=100.0):
-            self.assertEqual(agent.llm_call_deadline(140.0, 35), 35.0)
-            self.assertEqual(agent.llm_call_deadline(110.0, 35), 10.0)
-            self.assertIsNone(agent.llm_call_deadline(102.0, 35))
-            self.assertIsNone(agent.llm_call_deadline(90.0, 15))
+        with mock.patch.object(time, "monotonic", return_value=100.0):
+            self.assertEqual(llm.llm_call_deadline(140.0, 35), 35.0)
+            self.assertEqual(llm.llm_call_deadline(110.0, 35), 10.0)
+            self.assertIsNone(llm.llm_call_deadline(102.0, 35))
+            self.assertIsNone(llm.llm_call_deadline(90.0, 15))
 
     def test_daily_retry_throttle_and_schedule(self):
         before = datetime.datetime(2026, 12, 23, 20, 0)
         now = datetime.datetime(2026, 12, 23, 21, 0)
         state = {}
         self.assertFalse(
-            agent.should_generate_daily_report(before, state, has_api_key=True, now_epoch=EPOCH)
+            reporting.should_generate_daily_report(before, state, has_api_key=True, now_epoch=EPOCH)
         )
         self.assertFalse(
-            agent.should_generate_daily_report(now, state, has_api_key=False, now_epoch=EPOCH)
+            reporting.should_generate_daily_report(now, state, has_api_key=False, now_epoch=EPOCH)
         )
         self.assertTrue(
-            agent.should_generate_daily_report(now, state, has_api_key=True, now_epoch=EPOCH)
+            reporting.should_generate_daily_report(now, state, has_api_key=True, now_epoch=EPOCH)
         )
 
         state["last_daily_report_date"] = "2026-12-23"
         self.assertFalse(
-            agent.should_generate_daily_report(now, state, has_api_key=True, now_epoch=EPOCH)
+            reporting.should_generate_daily_report(now, state, has_api_key=True, now_epoch=EPOCH)
         )
 
         state = {"last_daily_attempt_ts": int(EPOCH)}
         self.assertFalse(
-            agent.should_generate_daily_report(
+            reporting.should_generate_daily_report(
                 now, state, has_api_key=True, now_epoch=EPOCH + 60
             )
         )
         self.assertTrue(
-            agent.should_generate_daily_report(
+            reporting.should_generate_daily_report(
                 now,
                 state,
                 has_api_key=True,
@@ -384,8 +385,8 @@ class LlmDeadlineTests(unittest.TestCase):
     def test_call_gemini_chain_obeys_total_deadline(self):
         with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
             with mock.patch.object(llm, "call_gemini", return_value=(None, "ReadTimeout")) as call:
-                with mock.patch.object(agent.time, "monotonic", side_effect=[0.0, 0.0, 100.0]):
-                    text, model, err = agent.call_gemini_chain(
+                with mock.patch.object(time, "monotonic", side_effect=[0.0, 0.0, 100.0]):
+                    text, model, err = llm.call_gemini_chain(
                         "prompt",
                         models=["m1", "m2"],
                         timeout=20,
@@ -407,8 +408,8 @@ class LlmDeadlineTests(unittest.TestCase):
 
         with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
             with mock.patch.object(llm, "call_gemini", side_effect=fake_call):
-                with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
-                    text, model, err = agent.call_gemini_chain(
+                with mock.patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+                    text, model, err = llm.call_gemini_chain(
                         "prompt",
                         models=["slow-pro", "slow-pro-2", "fast-lite", "fast-lite-2"],
                         timeout=15,
@@ -436,8 +437,8 @@ class LlmDeadlineTests(unittest.TestCase):
 
         with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
             with mock.patch.object(llm, "call_gemini", side_effect=fake_call):
-                with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
-                    text, model, err = agent.call_gemini_chain(
+                with mock.patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+                    text, model, err = llm.call_gemini_chain(
                         "prompt",
                         models=["slow-pro", "slow-pro-2", "fast-lite"],
                         timeout=15,
@@ -462,8 +463,8 @@ class LlmDeadlineTests(unittest.TestCase):
 
         with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
             with mock.patch.object(llm, "call_gemini", side_effect=fake_call):
-                with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
-                    text, model, err = agent.call_gemini_chain(
+                with mock.patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+                    text, model, err = llm.call_gemini_chain(
                         "prompt",
                         models=["slow-pro", "slow-pro-2", "fast-lite"],
                         timeout=15,
@@ -487,8 +488,8 @@ class LlmDeadlineTests(unittest.TestCase):
 
         with mock.patch.object(config, "GEMINI_API_KEY", "test-key"):
             with mock.patch.object(llm, "call_gemini", side_effect=fake_call):
-                with mock.patch.object(agent.time, "monotonic", side_effect=lambda: clock[0]):
-                    text, model, err = agent.call_gemini_chain(
+                with mock.patch.object(time, "monotonic", side_effect=lambda: clock[0]):
+                    text, model, err = llm.call_gemini_chain(
                         "prompt",
                         models=["slow-pro"],
                         timeout=15,
@@ -512,7 +513,7 @@ class LlmDeadlineTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with mock.patch.object(config, "HISTORY_FILE", hist):
-                agent.prune_history(now, keep_days=14)
+                history.prune_history(now, keep_days=14)
             lines = [l for l in hist.read_text(encoding="utf-8").splitlines() if l.strip()]
         self.assertEqual(len(lines), 1)
         self.assertEqual(json.loads(lines[0])["t"], recent["t"])

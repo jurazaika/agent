@@ -9,17 +9,17 @@ AGENT_DIR = Path(__file__).resolve().parents[1]
 if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
-import agent  # noqa: E402
-from foxagent import config  # noqa: E402
+
+from foxagent import app, config  # noqa: E402
 
 
 class DryRunTests(unittest.TestCase):
-    @mock.patch("agent.read_modbus_telemetry")
-    @mock.patch("agent.save_state")
-    @mock.patch("agent.append_history_sample")
-    @mock.patch("agent.append_daily_archive_record")
-    @mock.patch("agent.enqueue_telegram")
-    @mock.patch("agent.flush_telegram_outbox")
+    @mock.patch("foxagent.modbus.read_modbus_telemetry")
+    @mock.patch("foxagent.state.save_state")
+    @mock.patch("foxagent.history.append_history_sample")
+    @mock.patch("foxagent.daily.append_daily_archive_record")
+    @mock.patch("foxagent.telegram.enqueue_telegram")
+    @mock.patch("foxagent.telegram.flush_telegram_outbox")
     def test_dry_run_does_not_persist_or_enqueue(
         self,
         mock_flush,
@@ -49,8 +49,7 @@ class DryRunTests(unittest.TestCase):
                  mock.patch.object(config, "HISTORY_FILE", history_file), \
                  mock.patch.object(config, "DAILY_ARCHIVE_FILE", archive_file), \
                  mock.patch("foxagent.config.FOX_API_KEY", "dummy_key"):
-                
-                agent.check_system(dry_run=True)
+                app.check_system(dry_run=True)
 
             mock_save_state.assert_not_called()
             mock_history_append.assert_not_called()

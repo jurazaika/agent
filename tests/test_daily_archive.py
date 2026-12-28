@@ -12,8 +12,8 @@ AGENT_DIR = Path(__file__).resolve().parents[1]
 if str(AGENT_DIR) not in sys.path:
     sys.path.insert(0, str(AGENT_DIR))
 
-import agent  # noqa: E402
-from foxagent import config  # noqa: E402
+
+from foxagent import config, daily as daily_mod, digests, history, outages, state as state_mod, utils  # noqa: E402
 
 TZ = datetime.timezone(datetime.timedelta(hours=2))
 
@@ -96,7 +96,7 @@ def archive_day(
         "outage": {
             "count": outage_count,
             "total_duration_min": outage_min,
-            "total_duration_text": agent.format_duration_minutes(outage_min) if outage_min > 0 else "0 хв",
+            "total_duration_text": utils.format_duration_minutes(outage_min) if outage_min > 0 else "0 хв",
             "outages": [],
         },
         "min_soc": min_soc,
@@ -121,7 +121,7 @@ def make_archive(days: list[dict]) -> dict:
 
 class DailyArchiveTests(unittest.TestCase):
     def test_build_day_record_prefers_inverter_today_and_falls_back_to_deltas(self):
-        record = agent.build_day_record("2026-12-23", day_stats())
+        record = daily_mod.build_day_record("2026-12-23", day_stats())
         self.assertEqual(record["energy_kwh"]["grid"], 4.6)
         self.assertEqual(record["energy_kwh"]["load"], 5.3)
         self.assertEqual(record["energy_kwh"]["charge"], 2.1)
@@ -135,7 +135,7 @@ class DailyArchiveTests(unittest.TestCase):
 
         stats = day_stats()
         stats.pop("last_inverter_today")
-        record = agent.build_day_record("2026-12-23", stats)
+        record = daily_mod.build_day_record("2026-12-23", stats)
         self.assertEqual(record["energy_kwh"], {
             "grid": 4.5,
             "load": 5.2,
@@ -145,7 +145,7 @@ class DailyArchiveTests(unittest.TestCase):
 
     def test_update_daily_stats_collects_inverter_today_and_soh(self):
         state = {"last_alerts": [], "daily_stats": {}}
-        stats = agent.update_daily_stats(
+        stats = daily_mod.update_daily_stats(
             state,
             "2026-12-23",
             "10:00",
@@ -168,7 +168,7 @@ class DailyArchiveTests(unittest.TestCase):
             "dischargeEnergyToday": 0.6,
         })
         # Наступний виклик без цих полів не затирає останні значення.
-        stats = agent.update_daily_stats(
+        stats = daily_mod.update_daily_stats(
             state, "2026-12-23", "10:01", {"SoC": 97}, [], []
         )
         self.assertEqual(stats["last_soh"], 99.5)
@@ -176,16 +176,16 @@ class DailyArchiveTests(unittest.TestCase):
 
     def test_update_daily_stats_counts_grid_lost_checks(self):
         state = {"last_alerts": [], "daily_stats": {}}
-        stats = agent.update_daily_stats(
+        stats = daily_mod.update_daily_stats(
             state, "2026-12-23", "10:00", {"gridLostFlag": True}, [], []
         )
         self.assertEqual(stats["grid_lost_checks"], 1)
         # Наступний виклик без gridLostFlag не збиває лічильник.
-        stats = agent.update_daily_stats(state, "2026-12-23", "10:01", {}, [], [])
+        stats = daily_mod.update_daily_stats(state, "2026-12-23", "10:01", {}, [], [])
         self.assertEqual(stats["grid_lost_checks"], 1)
 
     def test_build_day_record_includes_grid_lost_checks(self):
-        record = agent.build_day_record("2026-12-23", day_stats(grid_lost_checks=2))
+        record = daily_mod.build_day_record("2026-12-23", day_stats(grid_lost_checks=2))
         self.assertEqual(record["grid_lost_checks"], 2)
 
     def test_aggregate_sums_grid_lost_checks(self):
@@ -193,7 +193,7 @@ class DailyArchiveTests(unittest.TestCase):
             archive_day("2026-12-21", grid_lost=1),
             archive_day("2026-12-22", grid_lost=2),
         ])
-        agg = agent.aggregate_archive_days(
+        agg = digests.aggregate_archive_days(
             archive, datetime.date(2026, 12, 21), datetime.date(2026, 12, 22)
         )
         self.assertEqual(agg["grid_lost_checks"], 3)
@@ -201,7 +201,7 @@ class DailyArchiveTests(unittest.TestCase):
     def test_weekly_digest_includes_grid_lost_block(self):
         now = datetime.datetime(2026, 12, 28, 9, 0, tzinfo=TZ)
         archive = make_archive([archive_day("2026-12-27", grid=4.0, load=5.0, grid_lost=2)])
-        text = agent.build_weekly_digest(archive, now)
+        text = digests.build_weekly_digest(archive, now)
         self.assertIsNotNone(text)
         self.assertIn("Мережа: 2 відключень", text)
 
@@ -210,18 +210,18 @@ class DailyArchiveTests(unittest.TestCase):
             path = Path(tmp) / "daily_stats.jsonl"
             first = archive_day("2026-12-22", grid=3.0)
             second = archive_day("2026-12-23", grid=4.0)
-            self.assertTrue(agent.append_daily_archive_record(first, path))
-            self.assertTrue(agent.append_daily_archive_record(second, path))
-            loaded = agent.load_daily_archive(path)
+            self.assertTrue(daily_mod.append_daily_archive_record(first, path))
+            self.assertTrue(daily_mod.append_daily_archive_record(second, path))
+            loaded = daily_mod.load_daily_archive(path)
             self.assertEqual(sorted(loaded["days"]), ["2026-12-22", "2026-12-23"])
             self.assertEqual(loaded["days"]["2026-12-22"]["energy_kwh"]["grid"], 3.0)
 
             # Дублікат: останній запис перемагає, файл переписується без дублікатів.
             duplicate = archive_day("2026-12-22", grid=99.0)
-            self.assertTrue(agent.append_daily_archive_record(duplicate, path))
+            self.assertTrue(daily_mod.append_daily_archive_record(duplicate, path))
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write("not json\n")
-            loaded = agent.load_daily_archive(path)
+            loaded = daily_mod.load_daily_archive(path)
             self.assertEqual(sorted(loaded["days"]), ["2026-12-22", "2026-12-23"])
             self.assertEqual(loaded["days"]["2026-12-22"]["energy_kwh"]["grid"], 99.0)
             text = path.read_text(encoding="utf-8")
@@ -237,13 +237,13 @@ class DailyArchiveTests(unittest.TestCase):
 
             # Численний JSON рядок не є записом дня.
             path.write_text("[]\n", encoding="utf-8")
-            loaded = agent.load_daily_archive(path)
+            loaded = daily_mod.load_daily_archive(path)
             self.assertEqual(loaded["days"], {})
 
     def test_append_rejects_invalid_record(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "daily_stats.jsonl"
-            self.assertFalse(agent.append_daily_archive_record({"date": "bad"}, path))
+            self.assertFalse(daily_mod.append_daily_archive_record({"date": "bad"}, path))
             self.assertFalse(path.exists())
 
     def test_finalize_stale_archive_creates_record_with_outage(self):
@@ -257,7 +257,7 @@ class DailyArchiveTests(unittest.TestCase):
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
             with mock.patch.object(config, "HISTORY_FILE", hist):
-                records = agent.finalize_stale_daily_archive(archive, now, state)
+                records = daily_mod.finalize_stale_daily_archive(archive, now, state)
         self.assertEqual(len(records), 1)
         prev = records[0]
         self.assertEqual(prev["date"], "2026-12-23")
@@ -270,13 +270,13 @@ class DailyArchiveTests(unittest.TestCase):
         self.assertIn("2026-12-23", archive["days"])
 
         # Повторний виклик не створює дублікат для того ж дня.
-        self.assertEqual(agent.finalize_stale_daily_archive(archive, now, state), [])
+        self.assertEqual(daily_mod.finalize_stale_daily_archive(archive, now, state), [])
 
     def test_finalize_skips_current_and_already_archived_days(self):
         now = datetime.datetime(2026, 12, 24, 12, 0, tzinfo=TZ)
         state = {"daily_stats": day_stats("2026-12-24"), "outage": {"active": False}}
         archive = {"version": 1, "days": {"2026-12-23": archive_day("2026-12-23")}}
-        self.assertEqual(agent.finalize_stale_daily_archive(archive, now, state), [])
+        self.assertEqual(daily_mod.finalize_stale_daily_archive(archive, now, state), [])
 
 
 class DailyOutageHelperTests(unittest.TestCase):
@@ -290,8 +290,8 @@ class DailyOutageHelperTests(unittest.TestCase):
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
             with mock.patch.object(config, "HISTORY_FILE", hist):
-                day1 = agent.compute_day_outages(now, "2026-12-23")
-                day2 = agent.compute_day_outages(now, "2026-12-24")
+                day1 = outages.compute_day_outages(now, "2026-12-23")
+                day2 = outages.compute_day_outages(now, "2026-12-24")
         self.assertEqual(day1["count"], 1)
         self.assertEqual(day1["total_duration_min"], 10)
         self.assertEqual(day2["count"], 1)
@@ -304,9 +304,9 @@ class DailyOutageHelperTests(unittest.TestCase):
             hist = Path(tmp) / "history.jsonl"
             write_history(hist, rows)
             with mock.patch.object(config, "HISTORY_FILE", hist):
-                today = agent.compute_day_outages(now, "2026-12-24")
-                yesterday = agent.compute_day_outages(now, "2026-12-23")
-                invalid = agent.compute_day_outages(now, "bad-date")
+                today = outages.compute_day_outages(now, "2026-12-24")
+                yesterday = outages.compute_day_outages(now, "2026-12-23")
+                invalid = outages.compute_day_outages(now, "bad-date")
         self.assertEqual(today["count"], 1)
         self.assertTrue(today["outages"][0]["ongoing"])
         self.assertEqual(today["total_duration_min"], 30)
@@ -317,30 +317,30 @@ class DailyOutageHelperTests(unittest.TestCase):
 class DigestTests(unittest.TestCase):
     def test_weekly_and_monthly_periods_and_triggers(self):
         monday = datetime.datetime(2026, 12, 28, 9, 0, tzinfo=TZ)
-        start, end = agent.weekly_digest_period(monday)
+        start, end = digests.weekly_digest_period(monday)
         self.assertEqual(start, datetime.date(2026, 12, 21))
         self.assertEqual(end, datetime.date(2026, 12, 27))
-        self.assertEqual(agent.weekly_digest_key(monday), "2026-12-21..2026-12-27")
-        self.assertTrue(agent.should_send_weekly_digest(monday, {}))
-        self.assertFalse(agent.should_send_weekly_digest(monday.replace(hour=8, minute=59), {}))
+        self.assertEqual(digests.weekly_digest_key(monday), "2026-12-21..2026-12-27")
+        self.assertTrue(digests.should_send_weekly_digest(monday, {}))
+        self.assertFalse(digests.should_send_weekly_digest(monday.replace(hour=8, minute=59), {}))
         # Доганяє: тиждень уже завершено, але не надіслано.
         tuesday = monday + datetime.timedelta(days=1)
-        self.assertTrue(agent.should_send_weekly_digest(tuesday, {}))
-        self.assertFalse(agent.should_send_weekly_digest(monday, {
+        self.assertTrue(digests.should_send_weekly_digest(tuesday, {}))
+        self.assertFalse(digests.should_send_weekly_digest(monday, {
             "last_weekly_report_key": "2026-12-21..2026-12-27"
         }))
 
         jan1 = datetime.datetime(2027, 1, 1, 9, 0, tzinfo=TZ)
-        start, end = agent.monthly_digest_period(jan1)
+        start, end = digests.monthly_digest_period(jan1)
         self.assertEqual(start, datetime.date(2026, 12, 1))
         self.assertEqual(end, datetime.date(2026, 12, 31))
-        self.assertEqual(agent.monthly_digest_key(jan1), "2026-12")
-        self.assertTrue(agent.should_send_monthly_digest(jan1, {}))
-        self.assertFalse(agent.should_send_monthly_digest(jan1.replace(hour=8), {}))
+        self.assertEqual(digests.monthly_digest_key(jan1), "2026-12")
+        self.assertTrue(digests.should_send_monthly_digest(jan1, {}))
+        self.assertFalse(digests.should_send_monthly_digest(jan1.replace(hour=8), {}))
         # Доганяє: місяць вже завершено, але не надіслано.
         feb1 = jan1 + datetime.timedelta(days=1)
-        self.assertTrue(agent.should_send_monthly_digest(feb1, {}))
-        self.assertFalse(agent.should_send_monthly_digest(jan1, {
+        self.assertTrue(digests.should_send_monthly_digest(feb1, {}))
+        self.assertFalse(digests.should_send_monthly_digest(jan1, {
             "last_monthly_report_key": "2026-12"
         }))
 
@@ -358,7 +358,7 @@ class DigestTests(unittest.TestCase):
             archive_day("2026-12-14", grid=3.0, load=4.0, charge=1.0, discharge=1.5),
             archive_day("2026-12-15", grid=2.0, load=3.0, charge=1.0, discharge=1.5),
         ])
-        text = agent.build_weekly_digest(archive, now)
+        text = digests.build_weekly_digest(archive, now)
         self.assertIsNotNone(text)
         self.assertIn("тижневий підсумок (21.12.2026–27.12.2026):", text)
         self.assertIn("Днів з даними: 3/7", text)
@@ -372,7 +372,7 @@ class DigestTests(unittest.TestCase):
         self.assertIn("Напряження: min 200.0 V / max 250.0 V", text)
         self.assertIn("T інвертора: max 40.0 °C", text)
         self.assertIn("SOH: 100%", text)
-        self.assertIsNone(agent.build_weekly_digest(make_archive([]), now))
+        self.assertIsNone(digests.build_weekly_digest(make_archive([]), now))
 
     def test_monthly_digest_aggregates_previous_month_and_compares(self):
         now = datetime.datetime(2027, 1, 1, 9, 0, tzinfo=TZ)
@@ -383,13 +383,13 @@ class DigestTests(unittest.TestCase):
                         outage_count=0, outage_min=0),
             archive_day("2026-11-30", grid=2.0, load=3.0, charge=1.0, discharge=1.0),
         ])
-        text = agent.build_monthly_digest(archive, now)
+        text = digests.build_monthly_digest(archive, now)
         self.assertIsNotNone(text)
         self.assertIn("підсумок за грудень 2026:", text)
         self.assertIn("Днів з даними: 2/31", text)
         self.assertIn("З мережі: 7.5 кВт·год (попередній місяць: 2.0, +5.5)", text)
         self.assertIn("Відключення: 2, сумарно 1 год", text)
-        self.assertIsNone(agent.build_monthly_digest(make_archive([]), now))
+        self.assertIsNone(digests.build_monthly_digest(make_archive([]), now))
 
     def test_maybe_enqueue_digests_enqueues_once_and_sets_keys(self):
         now = datetime.datetime(2026, 12, 28, 9, 0, tzinfo=TZ)
@@ -397,7 +397,7 @@ class DigestTests(unittest.TestCase):
             archive_day("2026-12-27", grid=4.0, load=5.0),
         ])
         state = {}
-        enqueued = agent.maybe_enqueue_digests(state, archive, now, allow_tg=True)
+        enqueued = digests.maybe_enqueue_digests(state, archive, now, allow_tg=True)
         self.assertEqual(enqueued, ["weekly"])
         self.assertEqual(len(state["tg_outbox"]), 1)
         item = state["tg_outbox"][0]
@@ -406,14 +406,14 @@ class DigestTests(unittest.TestCase):
         self.assertIn("тижневий підсумок", item["text"])
         self.assertEqual(state["last_weekly_report_key"], "2026-12-21..2026-12-27")
 
-        again = agent.maybe_enqueue_digests(state, archive, now, allow_tg=True)
+        again = digests.maybe_enqueue_digests(state, archive, now, allow_tg=True)
         self.assertEqual(again, [])
         self.assertEqual(len(state["tg_outbox"]), 1)
 
         # Місячний дайджест: 1 січня 2027, попередній місяць у архіві.
         jan1 = datetime.datetime(2027, 1, 1, 9, 0, tzinfo=TZ)
         monthly_archive = make_archive([archive_day("2026-12-31", grid=4.0, load=5.0)])
-        enqueued = agent.maybe_enqueue_digests(state, monthly_archive, jan1, allow_tg=True)
+        enqueued = digests.maybe_enqueue_digests(state, monthly_archive, jan1, allow_tg=True)
         self.assertEqual(enqueued, ["monthly"])
         self.assertEqual(state["tg_outbox"][-1]["label"], "MONTHLY")
         self.assertEqual(state["last_monthly_report_key"], "2026-12")
@@ -421,7 +421,7 @@ class DigestTests(unittest.TestCase):
     def test_maybe_enqueue_digests_no_data_skips_without_key(self):
         now = datetime.datetime(2026, 12, 28, 9, 0, tzinfo=TZ)
         state = {}
-        enqueued = agent.maybe_enqueue_digests(state, make_archive([]), now, allow_tg=True)
+        enqueued = digests.maybe_enqueue_digests(state, make_archive([]), now, allow_tg=True)
         self.assertEqual(enqueued, [])
         self.assertNotIn("tg_outbox", state)
         self.assertIsNone(state.get("last_weekly_report_key"))
@@ -432,7 +432,7 @@ class DigestTests(unittest.TestCase):
         state = {}
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            enqueued = agent.maybe_enqueue_digests(state, archive, now, allow_tg=False)
+            enqueued = digests.maybe_enqueue_digests(state, archive, now, allow_tg=False)
         self.assertEqual(enqueued, ["weekly"])
         self.assertIn("тижневий підсумок", buf.getvalue())
         self.assertNotIn("tg_outbox", state)
@@ -443,7 +443,7 @@ class DigestTests(unittest.TestCase):
             state_file = Path(tmp) / "state.json"
             state_file.write_text(json.dumps({"last_alerts": []}), encoding="utf-8")
             with mock.patch.object(config, "STATE_FILE", state_file):
-                state = agent.load_state()
+                state = state_mod.load_state()
         self.assertIsNone(state["last_weekly_report_key"])
         self.assertIsNone(state["last_monthly_report_key"])
 
