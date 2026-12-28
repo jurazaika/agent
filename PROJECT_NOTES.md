@@ -542,3 +542,9 @@ chmod 644 agent.py
 - Залежності: `alerts` (diff/unique), `outages` (is_grid_absent/compute_day_outages), `tariff` (compute_day_tariff_kwh), `utils.atomic_write_text`.
 - Тести: 113 OK.
 - Коміт: `refactor: extract daily stats and archive module`.
+
+### Крок 8 — історія телеметрії: `history.py` (2026-12-28)
+- `foxagent/history.py` — `append_history_sample`, `load_history_window`, `prune_history`.
+- Читання/запис `config.HISTORY_FILE`, `HISTORY_KEEP_DAYS`; `load_history_window` використовує `daily.counter_delta`.
+- Тести: 113 OK.
+- Коміт: `refactor: extract history module`.
