@@ -524,3 +524,9 @@ chmod 644 agent.py
 - Оцінка відключень використовує `telegram.enqueue_telegram`, константи та `format_duration_minutes`; залежності від інших доменних модулів немає.
 - Тести: 113 OK.
 - Коміт: `refactor: extract grid outage module`.
+
+### Крок 5 — двотарифний облік: `tariff.py` (2026-12-28)
+- `foxagent/tariff.py` — усі тарифні функції: `_tariff_naive`, `_night_intervals_for_day`, `is_night_tariff_time`, `split_interval_tariff_seconds`, `load_tariff_history_samples`, `compute_tariff_split_from_samples`, `compute_tariff_split`, `compute_day_tariff_kwh`, `_valid_tariff_kwh`, `backfill_archive_tariffs`, `tariff_cost_fields`, `build_tariff_summary`, `_format_tariff_kwh_part`, `_short_dm`, `format_tariff_summary_block`.
+- Налаштування тарифів читаються з `foxagent.config`; історія — з `config.HISTORY_FILE`.
+- Тести: 113 OK.
+- Коміт: `refactor: extract tariff module`.
