@@ -518,3 +518,9 @@ chmod 644 agent.py
 - `agent.py` імпортує ці функції з `foxagent.alerts` (реекспорт для сумісності тестів).
 - Тести: 113 OK.
 - Коміт: `refactor: extract alerts module`.
+
+### Крок 4 — відключення мережі: `outages.py` (2026-12-28)
+- `foxagent/outages.py` — `is_grid_absent`, `evaluate_grid_outage`, `compute_history_outages`, `compute_day_outages`, `format_outage_summary_block`, `_history_datetime`, `_duration_minutes_from_seconds`.
+- Оцінка відключень використовує `telegram.enqueue_telegram`, константи та `format_duration_minutes`; залежності від інших доменних модулів немає.
+- Тести: 113 OK.
+- Коміт: `refactor: extract grid outage module`.
